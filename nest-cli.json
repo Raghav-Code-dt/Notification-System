@@ -18,6 +18,96 @@
       "compilerOptions": {
         "tsConfigPath": "apps/api-gateway/tsconfig.app.json"
       }
+    },
+    "cache": {
+      "type": "library",
+      "root": "libs/cache",
+      "entryFile": "index",
+      "sourceRoot": "libs/cache/src",
+      "compilerOptions": {
+        "tsConfigPath": "libs/cache/tsconfig.lib.json"
+      }
+    },
+    "database": {
+      "type": "library",
+      "root": "libs/database",
+      "entryFile": "index",
+      "sourceRoot": "libs/database/src",
+      "compilerOptions": {
+        "tsConfigPath": "libs/database/tsconfig.lib.json"
+      }
+    },
+    "email-worker": {
+      "type": "application",
+      "root": "apps/email-worker",
+      "entryFile": "main",
+      "sourceRoot": "apps/email-worker/src",
+      "compilerOptions": {
+        "tsConfigPath": "apps/email-worker/tsconfig.app.json"
+      }
+    },
+    "in-app-worker": {
+      "type": "application",
+      "root": "apps/in-app-worker",
+      "entryFile": "main",
+      "sourceRoot": "apps/in-app-worker/src",
+      "compilerOptions": {
+        "tsConfigPath": "apps/in-app-worker/tsconfig.app.json"
+      }
+    },
+    "messaging": {
+      "type": "library",
+      "root": "libs/messaging",
+      "entryFile": "index",
+      "sourceRoot": "libs/messaging/src",
+      "compilerOptions": {
+        "tsConfigPath": "libs/messaging/tsconfig.lib.json"
+      }
+    },
+    "notification-orchestrator": {
+      "type": "application",
+      "root": "apps/notification-orchestrator",
+      "entryFile": "main",
+      "sourceRoot": "apps/notification-orchestrator/src",
+      "compilerOptions": {
+        "tsConfigPath": "apps/notification-orchestrator/tsconfig.app.json"
+      }
+    },
+    "notification-progress-service": {
+      "type": "application",
+      "root": "apps/notification-progress-service",
+      "entryFile": "main",
+      "sourceRoot": "apps/notification-progress-service/src",
+      "compilerOptions": {
+        "tsConfigPath": "apps/notification-progress-service/tsconfig.app.json"
+      }
+    },
+    "push-worker": {
+      "type": "application",
+      "root": "apps/push-worker",
+      "entryFile": "main",
+      "sourceRoot": "apps/push-worker/src",
+      "compilerOptions": {
+        "tsConfigPath": "apps/push-worker/tsconfig.app.json"
+      }
+    },
+    "sms-worker": {
+      "type": "application",
+      "root": "apps/sms-worker",
+      "entryFile": "main",
+      "sourceRoot": "apps/sms-worker/src",
+      "compilerOptions": {
+        "tsConfigPath": "apps/sms-worker/tsconfig.app.json"
+      }
+    },
+    "whatsapp-worker": {
+      "type": "application",
+      "root": "apps/whatsapp-worker",
+      "entryFile": "main",
+      "sourceRoot": "apps/whatsapp-worker/src",
+      "compilerOptions": {
+        "tsConfigPath": "apps/whatsapp-worker/tsconfig.app.json"
+      }
     }
   }
 }
