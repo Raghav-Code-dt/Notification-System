@@ -4,7 +4,7 @@ import {
   OnModuleDestroy,
   Logger,
 } from '@nestjs/common';
-import * as ampq from 'amqp-connection-manager';
+import * as amqp from 'amqp-connection-manager';
 import { RMQ_URL, EXCHANGES, QUEUES } from './constants';
 
 @Injectable()
@@ -12,33 +12,39 @@ export class SchedulingPublisherService
   implements OnModuleInit, OnModuleDestroy
 {
   private readonly logger = new Logger(SchedulingPublisherService.name);
-  private connection!: ampq.AmqpConnectionManager;
-  private channelWrapper!: ampq.ChannelWrapper;
+  private connection!: amqp.AmqpConnectionManager;
+  private channelWrapper!: amqp.ChannelWrapper;
 
   async onModuleInit() {
-    this.connection = ampq.connect([RMQ_URL]);
+    this.connection = amqp.connect([RMQ_URL]);
     
     this.channelWrapper = this.connection.createChannel({
       setup: (channel: any) => {
-        // 1. Assert the delayed exchange using the official plugin type
-        return channel.assertExchange(EXCHANGES.DELAYED_NOTIFICATIONS, 'x-delayed-message', {
-          durable: true,
-          arguments: { 'x-delayed-type': 'direct' },
-        }).then(() => {
-          // 2. Bind the exchange directly to our Orchestrator's incoming queue
-          // This way, once the delay expires, it drops right into our standard workflow!
-          return channel.bindQueue(QUEUES.INCOMING_NOTIFICATIONS, EXCHANGES.DELAYED_NOTIFICATIONS, 'notification.route');
-        });
+        return channel
+          .assertExchange(
+            EXCHANGES.DELAYED_NOTIFICATIONS,
+            'x-delayed-message',
+            {
+              durable: true,
+              arguments: { 'x-delayed-type': 'direct' },
+            },
+          )
+          .then(() => {
+            return channel.bindQueue(
+              QUEUES.INCOMING_NOTIFICATIONS,
+              EXCHANGES.DELAYED_NOTIFICATIONS,
+              'notification.route',
+            );
+          });
       },
     });
 
-    this.connection.on('connect', () => {
-      this.logger.log('Connected to RabbitMQ for Scheduling');
-    });
-
-    this.connection.on('disconnect', (err) => {
-      this.logger.error('Disconnected from RabbitMQ', err);
-    });
+    this.connection.on('connect', () =>
+      this.logger.log('Connected to RabbitMQ for Scheduling'),
+    );
+    this.connection.on('disconnect', (err) =>
+      this.logger.error('Disconnected from RabbitMQ', err),
+    );
   }
 
   async onModuleDestroy() {
@@ -47,18 +53,20 @@ export class SchedulingPublisherService
   }
 
   /**
-   * Publishes a message to the delayed exchange with the x-delay header
-   * @param payload The notification data
-   * @param delayMs The delay in milliseconds
+   * Publishes a message to the delayed exchange with the x-delay header, and optional priority.
    */
-  async scheduleNotification(payload: any, delayMs: number) {
+  async scheduleNotification(payload: any, delayMs: number, priority?: number) {
+    const headers: any = { 'x-delay': delayMs };
+    const options: any = { headers };
+    if (priority !== undefined) {
+      options.priority = priority;
+    }
+
     return this.channelWrapper.publish(
       EXCHANGES.DELAYED_NOTIFICATIONS,
-      'notification.route', // matching the bindQueue routing key
+      'notification.route',
       Buffer.from(JSON.stringify(payload)),
-      {
-        headers: { 'x-delay': delayMs },
-      },
+      options
     );
   }
 }

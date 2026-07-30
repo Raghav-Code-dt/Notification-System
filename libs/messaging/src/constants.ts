@@ -8,13 +8,13 @@ export const QUEUES = {
   WHATSAPP: 'whatsapp_queue',
   PUSH: 'push_queue',
   IN_APP: 'in_app_queue',
-  DLQ: 'dead_letter_queue', // Dead Letter Queue
+  DLQ: 'dead_letter_queue',
 };
 
-// Custom exchanges for the RabbitMQ Delayed Message Plugin
 export const EXCHANGES = {
   DELAYED_NOTIFICATIONS: 'delayed_notifications_exchange',
+  CHANNEL_DISPATCH: 'channel_dispatch_exchange',
 };
 
-// Token used to inject the standard RabbitMQ client
+// Tokens used to inject the RabbitMQ clients
 export const NOTIFICATION_RMQ_CLIENT = 'NOTIFICATION_RMQ_CLIENT';
