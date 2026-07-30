@@ -1,0 +1,1236 @@
+﻿diff --git a/apps/api-gateway/src/api-gateway.controller.ts b/apps/api-gateway/src/api-gateway.controller.ts
+index 136f481..905f0ec 100644
+--- a/apps/api-gateway/src/api-gateway.controller.ts
++++ b/apps/api-gateway/src/api-gateway.controller.ts
+@@ -17,6 +17,11 @@ import { CreateBroadcastDto } from './dto/create-broadcast.dto';
+ export class ApiGatewayController {
+   constructor(private readonly apiGatewayService: ApiGatewayService) {}
+ 
++  @Get()
++  greet() {
++    return this.apiGatewayService.getHello();
++  }
++
+   @Post()
+   @HttpCode(HttpStatus.CREATED)
+   async createNotification(@Body() dto: CreateNotificationDto) {
+diff --git a/apps/api-gateway/src/api-gateway.service.ts b/apps/api-gateway/src/api-gateway.service.ts
+index 40dbedd..812bc4b 100644
+--- a/apps/api-gateway/src/api-gateway.service.ts
++++ b/apps/api-gateway/src/api-gateway.service.ts
+@@ -19,6 +19,10 @@ export class ApiGatewayService {
+     private readonly db: DatabaseService,
+   ) {}
+ 
++  getHello(): string {
++    return `API Gateway is up and running at port 3000`;
++  }
++
+   async createNotification(dto: CreateNotificationDto) {
+     const notification = await this.db.notification.create({
+       data: {
+diff --git a/apps/email-worker/src/email-worker.controller.ts b/apps/email-worker/src/email-worker.controller.ts
+index fc1980d..17cc12f 100644
+--- a/apps/email-worker/src/email-worker.controller.ts
++++ b/apps/email-worker/src/email-worker.controller.ts
+@@ -10,7 +10,9 @@ export class EmailWorkerController {
+ 
+   @EventPattern('channel.email')
+   async handleEmailDispatch(@Payload() data: any) {
+-    this.logger.log(`Received email task for notification: ${data.notificationId}`);
++    this.logger.log(
++      `Received email task for notification: ${data.notificationId}`,
++    );
+     await this.emailService.sendEmail(data);
+   }
+ }
+diff --git a/apps/email-worker/src/email-worker.service.ts b/apps/email-worker/src/email-worker.service.ts
+index 82638aa..b232b8c 100644
+--- a/apps/email-worker/src/email-worker.service.ts
++++ b/apps/email-worker/src/email-worker.service.ts
+@@ -1,36 +1,68 @@
+ import { Injectable, Logger } from '@nestjs/common';
+ import { DatabaseService } from '@app/database';
+ import { RabbitmqPublisherService } from '@app/messaging';
++import { Resend } from 'resend';
++
++type EmailPayload = {
++  notificationId: string;
++  contact: {
++    email: string;
++  };
++  subject?: string;
++  body: string;
++  priority?: number;
++  retryCount?: number;
++};
+ 
+ @Injectable()
+ export class EmailWorkerService {
+   private readonly logger = new Logger(EmailWorkerService.name);
+   private readonly MAX_RETRIES = 5;
++  private readonly resend: Resend;
+ 
+   constructor(
+     private readonly db: DatabaseService,
+     private readonly rabbitmqPublisher: RabbitmqPublisherService,
+-  ) {}
++  ) {
++    const apiKey = process.env.RESEND_API_KEY;
++    if (!apiKey) {
++      throw new Error('RESEND_API_KEY environment variable is not set');
++    }
++    this.resend = new Resend(apiKey);
++  }
+ 
+-  async sendEmail(data: any) {
+-    const { notificationId, contact, subject, body, priority, retryCount = 0 } = data;
++  async sendEmail(data: EmailPayload) {
++    const {
++      notificationId,
++      contact,
++      subject,
++      body,
++      priority,
++      retryCount = 0,
++    } = data;
+ 
+     try {
+       if (!contact.email) {
+         throw new Error('No email address provided');
+       }
+ 
+-      this.logger.log(`[ATTEMPT ${retryCount + 1}] Sending email to ${contact.email}...`);
++      this.logger.log(
++        `[ATTEMPT ${retryCount + 1}] Sending email to ${contact.email}...`,
++      );
+ 
+-      // MOCK THIRD-PARTY API CALL (e.g. Resend, SendGrid, AWS SES)
+-      // Simulate a random failure 30% of the time to test our retry logic!
+-      const isSimulatedFailure = Math.random() < 0.3;
+-      if (isSimulatedFailure) {
+-        throw new Error('Simulated Third-Party API Timeout');
++      const { data: resendData, error } = await this.resend.emails.send({
++        from: process.env.MAIL_FROM || 'orgcollab@gmail.com',
++        to: contact.email,
++        subject: subject || 'New Notification',
++        html: body,
++      });
++
++      if (error) {
++        // This throw triggers the catch block below and starts the Exponential Backoff
++        throw new Error(error.message);
+       }
+ 
+-      // If we reach here, the simulated API call succeeded!
+-      this.logger.log(`Email successfully sent to ${contact.email}`);
++      this.logger.log(`Email successfully sent to ${contact.email} (Resend ID: ${resendData?.id})`);
+       
+       // Update Database Status
+       await this.db.notification.update({
+@@ -53,12 +85,6 @@ export class EmailWorkerService {
+         };
+ 
+         // Publish back to Delayed Exchange
+-        // After 'backoffMs', it will drop back into the orchestrator/incoming queue
+-        // which will route it back here instantly. Wait! If we put it in incoming_notifications, 
+-        // the Orchestrator will process it again. Is that what we want?
+-        // Actually, we could schedule it directly to 'channel.email' by modifying our schedule function,
+-        // but for now, sending it to the Orchestrator is perfectly fine (it will just re-evaluate preferences).
+-        
+         await this.rabbitmqPublisher.scheduleNotification(retryPayload, backoffMs, priority);
+       } else {
+         this.logger.error(`Max retries reached for ${notificationId}. Marking as FAILED.`);
+diff --git a/apps/email-worker/src/main.ts b/apps/email-worker/src/main.ts
+index 2f48486..5f203c6 100644
+--- a/apps/email-worker/src/main.ts
++++ b/apps/email-worker/src/main.ts
+@@ -14,6 +14,7 @@ async function bootstrap() {
+         queueOptions: {
+           durable: true,
+           arguments: {
++            'x-max-priority': 10,
+             'x-dead-letter-exchange': '',
+             'x-dead-letter-routing-key': QUEUES.DLQ,
+           },
+diff --git a/apps/notification-orchestrator/src/main.ts b/apps/notification-orchestrator/src/main.ts
+index d4b0fda..988d848 100644
+--- a/apps/notification-orchestrator/src/main.ts
++++ b/apps/notification-orchestrator/src/main.ts
+@@ -15,6 +15,8 @@ async function bootstrap() {
+           durable: true,
+           arguments: {
+             'x-max-priority': 10,
++            'x-dead-letter-exchange': '',
++            'x-dead-letter-routing-key': QUEUES.DLQ,
+           },
+         },
+       },
+diff --git a/libs/database/src/database.service.ts b/libs/database/src/database.service.ts
+index f972f14..4f5e890 100644
+--- a/libs/database/src/database.service.ts
++++ b/libs/database/src/database.service.ts
+@@ -1,9 +1,20 @@
+ import { Injectable, OnModuleInit } from '@nestjs/common';
++import { PrismaPg } from '@prisma/adapter-pg';
+ import { PrismaClient } from '../../../prisma/generated/client';
++import 'dotenv/config';
+ 
+ @Injectable()
+ export class DatabaseService extends PrismaClient implements OnModuleInit {
++  constructor() {
++    super({
++      adapter: new PrismaPg({
++        connectionString: process.env.DATABASE_URL!,
++      }),
++    });
++  }
++
+   async onModuleInit() {
+     await this.$connect();
++    console.log(process.env.DATABASE_URL);
+   }
+ }
+diff --git a/libs/messaging/src/rabbitmq-publisher.service.ts b/libs/messaging/src/rabbitmq-publisher.service.ts
+index 73b62dd..3c96087 100644
+--- a/libs/messaging/src/rabbitmq-publisher.service.ts
++++ b/libs/messaging/src/rabbitmq-publisher.service.ts
+@@ -21,6 +21,15 @@ export class RabbitmqPublisherService implements OnModuleInit, OnModuleDestroy {
+         // 1. Assert Dead Letter Queue
+         await channel.assertQueue(QUEUES.DLQ, { durable: true });
+ 
++        await channel.assertQueue(QUEUES.INCOMING_NOTIFICATIONS, {
++          durable: true,
++          arguments: {
++            'x-max-priority': 10,
++            'x-dead-letter-exchange': '',
++            'x-dead-letter-routing-key': QUEUES.DLQ,
++          },
++        });
++
+         // 2. Assert Delayed Notifications Exchange & Bindings
+         await channel.assertExchange(
+           EXCHANGES.DELAYED_NOTIFICATIONS,
+diff --git a/package.json b/package.json
+index eb8cd0e..a41258e 100644
+--- a/package.json
++++ b/package.json
+@@ -24,10 +24,15 @@
+     "@nestjs/core": "^11.0.1",
+     "@nestjs/microservices": "^11.1.28",
+     "@nestjs/platform-express": "^11.0.1",
++    "@prisma/adapter-pg": "^7.9.1",
+     "@prisma/client": "^7.9.1",
++    "@prisma/client-runtime-utils": "^7.9.1",
+     "amqp-connection-manager": "^5.0.0",
++    "class-transformer": "^0.5.1",
+     "class-validator": "^0.15.1",
++    "pg": "^8.22.0",
+     "reflect-metadata": "^0.2.2",
++    "resend": "^6.18.1",
+     "rxjs": "^7.8.1"
+   },
+   "devDependencies": {
+@@ -54,6 +59,7 @@
+     "ts-loader": "^9.5.2",
+     "ts-node": "^10.9.2",
+     "tsconfig-paths": "^4.2.0",
++    "tsx": "^4.23.1",
+     "typescript": "^5.7.3",
+     "typescript-eslint": "^8.20.0"
+   },
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index e5aa84d..58ba6e1 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -10,28 +10,43 @@ importers:
+     dependencies:
+       '@nestjs/common':
+         specifier: ^11.0.1
+-        version: 11.1.28(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1)
++        version: 11.1.28(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1)
+       '@nestjs/core':
+         specifier: ^11.0.1
+-        version: 11.1.28(@nestjs/common@11.1.28(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/microservices@11.1.28)(@nestjs/platform-express@11.1.28)(reflect-metadata@0.2.2)(rxjs@7.8.2)
++        version: 11.1.28(@nestjs/common@11.1.28(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/microservices@11.1.28)(@nestjs/platform-express@11.1.28)(reflect-metadata@0.2.2)(rxjs@7.8.2)
+       '@nestjs/microservices':
+         specifier: ^11.1.28
+-        version: 11.1.28(@nestjs/common@11.1.28(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.28)(amqp-connection-manager@5.0.0(amqplib@2.0.1))(amqplib@2.0.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)
++        version: 11.1.28(@nestjs/common@11.1.28(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.28)(amqp-connection-manager@5.0.0(amqplib@2.0.1))(amqplib@2.0.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)
+       '@nestjs/platform-express':
+         specifier: ^11.0.1
+-        version: 11.1.28(@nestjs/common@11.1.28(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.28)(supports-color@8.1.1)
++        version: 11.1.28(@nestjs/common@11.1.28(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.28)(supports-color@8.1.1)
++      '@prisma/adapter-pg':
++        specifier: ^7.9.1
++        version: 7.9.1
+       '@prisma/client':
+         specifier: ^7.9.1
+         version: 7.9.1(prisma@7.9.1(@types/react@19.2.17)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(typescript@5.9.3))(typescript@5.9.3)
++      '@prisma/client-runtime-utils':
++        specifier: ^7.9.1
++        version: 7.9.1
+       amqp-connection-manager:
+         specifier: ^5.0.0
+         version: 5.0.0(amqplib@2.0.1)
++      class-transformer:
++        specifier: ^0.5.1
++        version: 0.5.1
+       class-validator:
+         specifier: ^0.15.1
+         version: 0.15.1
++      pg:
++        specifier: ^8.22.0
++        version: 8.22.0
+       reflect-metadata:
+         specifier: ^0.2.2
+         version: 0.2.2
++      resend:
++        specifier: ^6.18.1
++        version: 6.18.1
+       rxjs:
+         specifier: ^7.8.1
+         version: 7.8.2
+@@ -44,13 +59,13 @@ importers:
+         version: 9.39.5
+       '@nestjs/cli':
+         specifier: ^11.0.0
+-        version: 11.0.24(@types/node@24.13.3)(prettier@3.9.6)(uglify-js@3.19.3)
++        version: 11.0.24(@types/node@24.13.3)(esbuild@0.28.1)(prettier@3.9.6)(uglify-js@3.19.3)
+       '@nestjs/schematics':
+         specifier: ^11.0.0
+         version: 11.1.0(chokidar@4.0.3)(prettier@3.9.6)(typescript@5.9.3)
+       '@nestjs/testing':
+         specifier: ^11.0.1
+-        version: 11.1.28(@nestjs/common@11.1.28(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.28)(@nestjs/microservices@11.1.28)(@nestjs/platform-express@11.1.28)
++        version: 11.1.28(@nestjs/common@11.1.28(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.28)(@nestjs/microservices@11.1.28)(@nestjs/platform-express@11.1.28)
+       '@types/express':
+         specifier: ^5.0.0
+         version: 5.0.6
+@@ -95,16 +110,19 @@ importers:
+         version: 7.2.2(supports-color@8.1.1)
+       ts-jest:
+         specifier: ^29.2.5
+-        version: 29.4.12(@babel/core@7.29.7(supports-color@8.1.1))(@jest/transform@30.4.1(supports-color@8.1.1))(@jest/types@30.4.1)(babel-jest@30.4.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(jest-util@30.4.1)(jest@30.4.2(@types/node@24.13.3)(supports-color@8.1.1)(ts-node@10.9.2(@types/node@24.13.3)(typescript@5.9.3)))(typescript@5.9.3)
++        version: 29.4.12(@babel/core@7.29.7(supports-color@8.1.1))(@jest/transform@30.4.1(supports-color@8.1.1))(@jest/types@30.4.1)(babel-jest@30.4.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(esbuild@0.28.1)(jest-util@30.4.1)(jest@30.4.2(@types/node@24.13.3)(supports-color@8.1.1)(ts-node@10.9.2(@types/node@24.13.3)(typescript@5.9.3)))(typescript@5.9.3)
+       ts-loader:
+         specifier: ^9.5.2
+-        version: 9.6.2(typescript@5.9.3)(webpack@5.106.2(uglify-js@3.19.3))
++        version: 9.6.2(typescript@5.9.3)(webpack@5.106.2(esbuild@0.28.1)(uglify-js@3.19.3))
+       ts-node:
+         specifier: ^10.9.2
+         version: 10.9.2(@types/node@24.13.3)(typescript@5.9.3)
+       tsconfig-paths:
+         specifier: ^4.2.0
+         version: 4.2.0
++      tsx:
++        specifier: ^4.23.1
++        version: 4.23.1
+       typescript:
+         specifier: ^5.7.3
+         version: 5.9.3
+@@ -344,6 +362,162 @@ packages:
+   '@emnapi/wasi-threads@1.2.1':
+     resolution: {integrity: sha512-uTII7OYF+/Mes/MrcIOYp5yOtSMLBWSIoLPpcgwipoiKbli6k322tcoFsxoIIxPDqW01SQGAgko4EzZi2BNv2w==}
+ 
++  '@esbuild/aix-ppc64@0.28.1':
++    resolution: {integrity: sha512-Svl7tq8k/08+p6CXPpRjQ1fKX+1odH/BQbb48fV6fj3CWHhsoIOoY87w1oHXm0qEpkIK3ZfVgp0hed3XBXzXMQ==}
++    engines: {node: '>=18'}
++    cpu: [ppc64]
++    os: [aix]
++
++  '@esbuild/android-arm64@0.28.1':
++    resolution: {integrity: sha512-34EGEbCIAgosYz6goLcopX6Mo7NyGv9tfwEM2/7Ce2VcVRk568iSvniGWcUXIy7wEDR1wzolcxcriFVrWYcwBg==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [android]
++
++  '@esbuild/android-arm@0.28.1':
++    resolution: {integrity: sha512-0k2F129Xdio1TdJfzJ8sy1Q47vUD2NnwdhiAf7drUN1EBTfPf4hsFCtmMgu/6m8JSzsBrlmVjudMBQqOfG8usQ==}
++    engines: {node: '>=18'}
++    cpu: [arm]
++    os: [android]
++
++  '@esbuild/android-x64@0.28.1':
++    resolution: {integrity: sha512-dbwY7ltSMDWsRatcRpCnES4F+im88OCUgGZjy52shC7GqHRE/cYlxNbB4Z4UpJswpcc4Qxd2oE/ufM0p61IKng==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [android]
++
++  '@esbuild/darwin-arm64@0.28.1':
++    resolution: {integrity: sha512-TZbWkQY7kvTAXbXUT7uVACR5cMHsDiSz9z7ZKAX/RTq/WJEk3QyRr0wZpNhBDX+/0CtdqUIJlOiodQcta6tY3Q==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [darwin]
++
++  '@esbuild/darwin-x64@0.28.1':
++    resolution: {integrity: sha512-zfdzgK9ACBNZLI/CyHTOx81SyNbM6YXn7rxSgX97VjyiPl9W1i4Ka4fgKECEoFCKGpvBj5qArWIGgQjOwkgskQ==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [darwin]
++
++  '@esbuild/freebsd-arm64@0.28.1':
++    resolution: {integrity: sha512-wG2EA8ENdEI0qhkSZMjfqrdY+ziCYCPMmtZjjIwOmXFjmyzEHn+UUxk5of+SYsjtfs3VpnlC7QLzSI5hY/rOAw==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [freebsd]
++
++  '@esbuild/freebsd-x64@0.28.1':
++    resolution: {integrity: sha512-i7dZ9vQgnvSCzi/rYCXNgtF/U+eKZNJBzu3eTQbRgHnM7tNSizLOkRFAl3qzVc/Op/u5YkHHa4pf/3DOYHthLQ==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [freebsd]
++
++  '@esbuild/linux-arm64@0.28.1':
++    resolution: {integrity: sha512-yHs+0uc8+nvEAfAfxrWQKK5peSNzBc4PegcMO0EJ2hT71uA7vB8Ihg2e77R2P7SG5uYjPbHlLLmve4LLLRCf0g==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [linux]
++
++  '@esbuild/linux-arm@0.28.1':
++    resolution: {integrity: sha512-qVXBOHQS+d5Y722GwJzJUtOLlX7km3CraOaGormF1pDtPd2C/l1SHRPgjLunLGe51Sh5YYWKMFDyV4SxgMQYTQ==}
++    engines: {node: '>=18'}
++    cpu: [arm]
++    os: [linux]
++
++  '@esbuild/linux-ia32@0.28.1':
++    resolution: {integrity: sha512-d1z4ZuP0ajrfz/FhGT4vv278rX8KnPPJx8i5+AtK7TYbx9Le9F1hyzurZpkEyjkGa9dUGhQow4C1NmeGvqxN2w==}
++    engines: {node: '>=18'}
++    cpu: [ia32]
++    os: [linux]
++
++  '@esbuild/linux-loong64@0.28.1':
++    resolution: {integrity: sha512-M5sRjUVZrkm1OAPR3dlOYzNmN+loZKGVi1VUQGrwuqLcbR6qeAz+famMhjASeH3YVKvZz+zT1jlh/keC3Rj/lg==}
++    engines: {node: '>=18'}
++    cpu: [loong64]
++    os: [linux]
++
++  '@esbuild/linux-mips64el@0.28.1':
++    resolution: {integrity: sha512-mRObBZeHh2OxcBFPWE/FjylkRgZdYuiTR3vaTozquCGOH14iP9oN4x4Ge81CoIDYQrXmIxpFumJBu5MtZpnQJQ==}
++    engines: {node: '>=18'}
++    cpu: [mips64el]
++    os: [linux]
++
++  '@esbuild/linux-ppc64@0.28.1':
++    resolution: {integrity: sha512-slScBsMAb3GFDcdrCgLwZtPYRoH2H/youv10QiZyRjmsP48fznoveWytSgCI/R0ZcUgpc0ZhIUEx6LHts8yrfQ==}
++    engines: {node: '>=18'}
++    cpu: [ppc64]
++    os: [linux]
++
++  '@esbuild/linux-riscv64@0.28.1':
++    resolution: {integrity: sha512-kw0owk1o0GFETUJyW0jc0G4Yzs0BHZn0JDZ8JRT088vjJYX777BAs1fDGxAC+q831qOs2DTC96mNsG2opdfyyQ==}
++    engines: {node: '>=18'}
++    cpu: [riscv64]
++    os: [linux]
++
++  '@esbuild/linux-s390x@0.28.1':
++    resolution: {integrity: sha512-/lAIjX8aYFRByhh6L5rYtPEDRqa9de/4V/juOXcta5frjvzXO4/sqEtyytse0g3zZFuWu5cDN0MkLz2qRDD2Ag==}
++    engines: {node: '>=18'}
++    cpu: [s390x]
++    os: [linux]
++
++  '@esbuild/linux-x64@0.28.1':
++    resolution: {integrity: sha512-u/anNYF2mmVOEDwLtnQ1wOr3EZ9sTNGLWrsYGYwHWzGA3Si84IOkHXlbWTD1NB+9/1lcnweYKO54uhxZydNzfA==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [linux]
++
++  '@esbuild/netbsd-arm64@0.28.1':
++    resolution: {integrity: sha512-oks0DYbLwWMmaakTsCb+zL4E+aHRVLom9IJZOAthMQEPiQmydXHkziYEsGYRx0uNV/IjEKGAV941JzH02pflqw==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [netbsd]
++
++  '@esbuild/netbsd-x64@0.28.1':
++    resolution: {integrity: sha512-aeL6lAnN89Hz43Mlh1G8ARasbuoYvSITDEx0tHh5b7jJnHcssqgjy9Yx430GDpmCa6OyrKoS0aNRjKundRizGg==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [netbsd]
++
++  '@esbuild/openbsd-arm64@0.28.1':
++    resolution: {integrity: sha512-MEFJe5C3R8pwXdZ5Y21oo6m7ePiS0d9pWucn99O/wvyJZChoIQKrQDxKrGeW8F5+T0okTHesAmDeiHDTIq0V/Q==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [openbsd]
++
++  '@esbuild/openbsd-x64@0.28.1':
++    resolution: {integrity: sha512-i/ZLIOafE0Z8cI/XANJAixoJL/uRAoS2xOA3rb0xN+KK0K177cMAsQYkzHtBrtMXAKuAc7HGgcWiZ/sRC1Nxgw==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [openbsd]
++
++  '@esbuild/openharmony-arm64@0.28.1':
++    resolution: {integrity: sha512-ge+Z7EXFNt2BO1oAMsVpiQ8EwndV9i1xXerAeTIK7AtPs3bKFXQM7nlRxDSIUIMeueR1CNXxqztLzdNeReKBJg==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [openharmony]
++
++  '@esbuild/sunos-x64@0.28.1':
++    resolution: {integrity: sha512-BEjgtECkL3vY+SaSQ6nzVfiALUeFxpawyp8Jmf5PtYhf1Ug40N1h/hxlhts+f1FvSvarEigdxS3BlSMI2PJLcQ==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [sunos]
++
++  '@esbuild/win32-arm64@0.28.1':
++    resolution: {integrity: sha512-lCv9eK/H6ZJWbE7bh2nw54CZ9M2nupBxJcTsdk/QQnWkdSjKGuxmmH8/GWrlT1eMmZfn4dGcCjRte397WqfQXA==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [win32]
++
++  '@esbuild/win32-ia32@0.28.1':
++    resolution: {integrity: sha512-zvb/mB2bSCoJOpoCBgYKKpX6YM6mJBlBUVUtVj41DlZJVEB6/0CKlRYxP5wWl1C1ILiCoAU5wZZ4q1P3qeS6Eg==}
++    engines: {node: '>=18'}
++    cpu: [ia32]
++    os: [win32]
++
++  '@esbuild/win32-x64@0.28.1':
++    resolution: {integrity: sha512-bm4Mowrv+GXMlpWX++EcXw/iLyd1o3+bJkC2DkWXYVvgZCqD/bSj9ctZeAMC3cIxgjRVR2Dufaiu4YPxr5gW1A==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [win32]
++
+   '@eslint-community/eslint-utils@4.10.1':
+     resolution: {integrity: sha512-cuadcxVFE8sDK6iWJbs8Sn0av2Nrh2QSGQhVlBW9AaAHqHwjWsZHT8LJ4hFGPh7ASBV2deFdM7H/DPjulmh8rg==}
+     engines: {node: ^12.22.0 || ^14.17.0 || >=16.0.0}
+@@ -795,6 +969,9 @@ packages:
+     resolution: {integrity: sha512-SEeaJLb3qBNF/OaXnaR1NmmBbFYk1zC0ZH/52fATcRPLFg/p791YrcyFFy44Bo9sLaGuSuLp5Q6axbb/O+v/RA==}
+     engines: {node: ^14.18.0 || >=16.0.0}
+ 
++  '@prisma/adapter-pg@7.9.1':
++    resolution: {integrity: sha512-Ho2RK1KanQxLNSC0sR5bpiiVep10sWPLXCcxK+KXfI/Q69TMRbiafSvLPv3V9snimX72rMCqGlyJ4sBO4lKTAw==}
++
+   '@prisma/client-runtime-utils@7.9.1':
+     resolution: {integrity: sha512-mVIBGYdO5CFmK0HvjxrtfIyQQcPdb88pSCeVQriVQPVZyDovIWblpHfOgcS8QO187j3QF0ePArH8qPhp0AU2vg==}
+ 
+@@ -822,6 +999,9 @@ packages:
+   '@prisma/dev@0.24.17':
+     resolution: {integrity: sha512-UvdZzmpFwknnfreh6Jije84ekkYGPYEJhXG1tFzCsCfQyzJifrOo38eZc0qajzvaC6OLUOrN9ML5XfCnEZL9DA==}
+ 
++  '@prisma/driver-adapter-utils@7.9.1':
++    resolution: {integrity: sha512-vmHehG7nn/heW32DXXpp13DxxAxVVe6n250oEt3dOL2E/4bt3olktKZN0mzSuxMMronyMSkbeW2uCOn3F4g8RQ==}
++
+   '@prisma/engines-version@7.9.0-1.e922089b7d7502aff4249d5da3420f6fa55fc6ad':
+     resolution: {integrity: sha512-2BsPPFksz3CQUXG6af3rVCtJKg6+JJGJTtfgu2fU8DdXhOfkBjulCq8mwybCd6ge0/jhZq2kOtLAbmUDMyI1nA==}
+ 
+@@ -935,6 +1115,9 @@ packages:
+   '@sinonjs/fake-timers@15.4.0':
+     resolution: {integrity: sha512-DsG+8/LscQIQg68J6Ef3dv10u6nVyetYn923s3/sus5eaGfTo1of5WMZSLf0UJc9KDuKPilPH0UDJCjvNbDNCA==}
+ 
++  '@stablelib/base64@1.0.1':
++    resolution: {integrity: sha512-1bnPQqSxSuc3Ii6MhBysoWCg58j97aUjuCSZrGSmDxNqtytIi0k8utUenAwTZN4V5mXXYGsVUI9zeBqy+jBOSQ==}
++
+   '@standard-schema/spec@1.1.0':
+     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
+ 
+@@ -1059,6 +1242,9 @@ packages:
+   '@types/node@24.13.3':
+     resolution: {integrity: sha512-Dh8vAsV36ig5wa9OX4pXvMc9D3Veibfw2wix0CUwYODLD8nkj9UsLjASr49nPg+2eKzxhBV+v7L8pXvT4e639Q==}
+ 
++  '@types/pg@8.20.0':
++    resolution: {integrity: sha512-bEPFOaMAHTEP1EzpvHTbmwR8UsFyHSKsRisLIHVMXnpNefSbGA1bD6CVy+qKjGSqmZqNqBDV2azOBo8TgkcVow==}
++
+   '@types/qs@6.15.1':
+     resolution: {integrity: sha512-GZHUBZR9hckSUhrxmp1nG6NwdpM9fCunJwyThLW1X3AyHgd9IlHb6VANpQQqDr2o/qQp6McZ3y/IA2rVzKzSbw==}
+ 
+@@ -1637,6 +1823,9 @@ packages:
+   cjs-module-lexer@2.2.0:
+     resolution: {integrity: sha512-4bHTS2YuzUvtoLjdy+98ykbNB5jS0+07EvFNXerqZQJ89F7DI6ET7OQo/HJuW6K0aVsKA9hj9/RVb2kQVOrPDQ==}
+ 
++  class-transformer@0.5.1:
++    resolution: {integrity: sha512-SQa1Ws6hUbfC98vKGxZH3KFY0Y1lm5Zm0SY8XX9zbK7FJCyVEac3ATW0RIpwzW+oOfmHE5PMPufDG9hCfoEOMw==}
++
+   class-validator@0.15.1:
+     resolution: {integrity: sha512-LqoS80HBBSCVhz/3KloUly0ovokxpdOLR++Al3J3+dHXWt9sTKlKd4eYtoxhxyUjoe5+UcIM+5k9MIxyBWnRTw==}
+ 
+@@ -1940,6 +2129,11 @@ packages:
+     resolution: {integrity: sha512-j6vWzfrGVfyXxge+O0x5sh6cvxAog0a/4Rdd2K36zCMV5eJ+/+tOAngRO8cODMNWbVRdVlmGZQL2YS3yR8bIUA==}
+     engines: {node: '>= 0.4'}
+ 
++  esbuild@0.28.1:
++    resolution: {integrity: sha512-HrJrvZv5ayxBzPfwphOoNzkzOIIlifzk0KJrGK2c8R4+LKpMtpYLQeUdjnwjWv/LZlkH2laZk+4w78pi99D4Vw==}
++    engines: {node: '>=18'}
++    hasBin: true
++
+   escalade@3.2.0:
+     resolution: {integrity: sha512-WUj2qlxaQtO4g6Pq5c29GTcWGDyd8itL8zTlipgECz3JesAiiOKotd8JU6otB3PACgG6xkJUyVhboMS+bje/jA==}
+     engines: {node: '>=6'}
+@@ -2086,6 +2280,9 @@ packages:
+   fast-safe-stringify@2.1.1:
+     resolution: {integrity: sha512-W+KJc2dmILlPplD/H4K9l9LcAHAfPtP6BY84uVLXQ6Evcz9Lcg33Y2z1IVblT6xdY54PXYVHEv+0Wpq8Io6zkA==}
+ 
++  fast-sha256@1.3.0:
++    resolution: {integrity: sha512-n11RGP/lrWEFI/bWdygLxhI+pVeo1ZYIVwvvPkW7azl/rOy+F3HYRZ2K5zeE9mmkhQppyv9sQFx0JM9UabnpPQ==}
++
+   fast-uri@3.1.4:
+     resolution: {integrity: sha512-8JnbkQ4juDyvYs4mgFGQqg4yCYtFDtUtmp2QIQq11ZZe5CFQ5wcqm1rqDgAh/QdMySuBnPzMUiJUNZG5N/AiQw==}
+ 
+@@ -2871,6 +3068,40 @@ packages:
+   perfect-debounce@2.1.0:
+     resolution: {integrity: sha512-LjgdTytVFXeUgtHZr9WYViYSM/g8MkcTPYDlPa3cDqMirHjKiSZPYd6DoL7pK8AJQr+uWkQvCjHNdiMqsrJs+g==}
+ 
++  pg-cloudflare@1.4.0:
++    resolution: {integrity: sha512-Vo7z/6rrQYxpNRylp4Tlob2elzbh+N/MOQbxFVWCxS7oEx6jF53GTJFxK2WWpKuBRkmiin4Mt+xofFDjx09R0A==}
++
++  pg-connection-string@2.14.0:
++    resolution: {integrity: sha512-XwWDGcLRGCXAR8F/AM5bG7Q+A3Wm2s6QeEjlOKZLlH3UYcguiqCWKyWXVag5TLTIjR7oOJUY8kcADaZgWPyLeg==}
++
++  pg-int8@1.0.1:
++    resolution: {integrity: sha512-WCtabS6t3c8SkpDBUlb1kjOs7l66xsGdKpIPZsg4wR+B3+u9UAum2odSsF9tnvxg80h4ZxLWMy4pRjOsFIqQpw==}
++    engines: {node: '>=4.0.0'}
++
++  pg-pool@3.14.0:
++    resolution: {integrity: sha512-gKtPkFdQPU3DksooVLi9LsjZxrsBUZIpa+7aVx+LV5pNh0KzP4Zleud2po+ConrxbuXGBJ6Hfer6hdgpIBpBaw==}
++    peerDependencies:
++      pg: '>=8.0'
++
++  pg-protocol@1.15.0:
++    resolution: {integrity: sha512-cq9sECI5s0+uPUXjbz8ioyPJni6RzsRib0US67i5IoTZKw8fNeYlVE7u8F4dG7vEJJtc5wdD1K189lCCUwqWTQ==}
++
++  pg-types@2.2.0:
++    resolution: {integrity: sha512-qTAAlrEsl8s4OiEQY69wDvcMIdQN6wdz5ojQiOy6YRMuynxenON0O5oCpJI6lshc6scgAY8qvJ2On/p+CXY0GA==}
++    engines: {node: '>=4'}
++
++  pg@8.22.0:
++    resolution: {integrity: sha512-8wih1vVIBMxoUM2oB4soJsD9tDnDpLv4OXBJ+EJzFsvycD+lfyIreC2gGHq78f8jbLLt+bvlPTFdFZfJkOuzAA==}
++    engines: {node: '>= 16.0.0'}
++    peerDependencies:
++      pg-native: '>=3.0.1'
++    peerDependenciesMeta:
++      pg-native:
++        optional: true
++
++  pgpass@1.0.5:
++    resolution: {integrity: sha512-FdW9r/jQZhSeohs1Z3sI1yxFQNFvMcnmfuj4WBMUTxOrAyLMaTcE1aAMBiTlbMNaXvBCQuVi0R7hd8udDSP7ug==}
++
+   picocolors@1.1.1:
+     resolution: {integrity: sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==}
+ 
+@@ -2901,6 +3132,29 @@ packages:
+     resolution: {integrity: sha512-Nc3IT5yHzflTfbjgqWcCPpo7DaKy4FnpB0l/zCAW0Tc7jxAiuqSxHasntB3D7887LSrA93kDJ9IXovxJYxyLCA==}
+     engines: {node: '>=4'}
+ 
++  postal-mime@2.7.5:
++    resolution: {integrity: sha512-GNEXKvWFQnbgO5NlrGzVa0FmWzBZ24PersAWErttSg1Hjpf0ATxTwS5DOMGaOpTG6bUh5cTr7xi0jAD942wCJA==}
++
++  postgres-array@2.0.0:
++    resolution: {integrity: sha512-VpZrUqU5A69eQyW2c5CA1jtLecCsN2U/bD6VilrFDWq5+5UIEVO7nazS3TEcHf1zuPYO/sqGvUvW62g86RXZuA==}
++    engines: {node: '>=4'}
++
++  postgres-array@3.0.4:
++    resolution: {integrity: sha512-nAUSGfSDGOaOAEGwqsRY27GPOea7CNipJPOA7lPbdEpx5Kg3qzdP0AaWC5MlhTWV9s4hFX39nomVZ+C4tnGOJQ==}
++    engines: {node: '>=12'}
++
++  postgres-bytea@1.0.1:
++    resolution: {integrity: sha512-5+5HqXnsZPE65IJZSMkZtURARZelel2oXUEO8rH83VS/hxH5vv1uHquPg5wZs8yMAfdv971IU+kcPUczi7NVBQ==}
++    engines: {node: '>=0.10.0'}
++
++  postgres-date@1.0.7:
++    resolution: {integrity: sha512-suDmjLVQg78nMK2UZ454hAG+OAW+HQPZ6n++TNDUX+L0+uUlLywnoxJKDou51Zm+zTCjrCl0Nq6J9C5hP9vK/Q==}
++    engines: {node: '>=0.10.0'}
++
++  postgres-interval@1.2.0:
++    resolution: {integrity: sha512-9ZhXKM/rw350N1ovuWHbGxnGh/SNJ4cnxHiM0rxE4VN41wsg8P8zWn9hv/buK00RP4WvlOyr/RBDiptyxVbkZQ==}
++    engines: {node: '>=0.10.0'}
++
+   postgres@3.4.7:
+     resolution: {integrity: sha512-Jtc2612XINuBjIl/QTWsV5UvE8UHuNblcO3vVADSrKsrc6RqGX6lOW1cEo3CM2v0XG4Nat8nI+YM7/f26VxXLw==}
+     engines: {node: '>=12'}
+@@ -3011,6 +3265,15 @@ packages:
+     resolution: {integrity: sha512-Xf0nWe6RseziFMu+Ap9biiUbmplq6S9/p+7w7YXP/JBHhrUDDUhwa+vANyubuqfZWTveU//DYVGsDG7RKL/vEw==}
+     engines: {node: '>=0.10.0'}
+ 
++  resend@6.18.1:
++    resolution: {integrity: sha512-XN8XIaDdKF+ziSQ3K23ndUcyhP7U3ze2gky6SPgYkuAOq54mH4Wdhwm7QylEQ3zlz0NzdX7/l1AgmJUZbdPI/Q==}
++    engines: {node: '>=20'}
++    peerDependencies:
++      '@react-email/render': '*'
++    peerDependenciesMeta:
++      '@react-email/render':
++        optional: true
++
+   resolve-cwd@3.0.0:
+     resolution: {integrity: sha512-OrZaX2Mb+rJCpH/6CpSqt9xFVpN++x01XnN2ie9g6P5/3xelLAkXWVADpdz1IHD/KFfEXyE6V0U01OQ3UO2rEg==}
+     engines: {node: '>=8'}
+@@ -3145,6 +3408,10 @@ packages:
+     resolution: {integrity: sha512-i5uvt8C3ikiWeNZSVZNWcfZPItFQOsYTUAOkcUPGd8DqDy1uOUikjt5dG+uRlwyvR108Fb9DOd4GvXfT0N2/uQ==}
+     engines: {node: '>= 12'}
+ 
++  split2@4.2.0:
++    resolution: {integrity: sha512-UcjcJOWknrNkF6PLX83qcHM6KHgVKNkV62Y8a5uYDVv9ydGQVwAHMKqHdJje1VTWpljG0WYpCDhrCdAOYH4TWg==}
++    engines: {node: '>= 10.x'}
++
+   sprintf-js@1.0.3:
+     resolution: {integrity: sha512-D9cPgkvLlV3t3IzL0D0YLvGA9Ahk4PcvVwUbN0dSGr1aP0Nrt4AEnTUbuGvquEC0mA64Gqt1fzirlRs5ibXx8g==}
+ 
+@@ -3156,6 +3423,9 @@ packages:
+     resolution: {integrity: sha512-XlkWvfIm6RmsWtNJx+uqtKLS8eqFbxUg0ZzLXqY0caEy9l7hruX8IpiDnjsLavoBgqCCR71TqWO8MaXYheJ3RQ==}
+     engines: {node: '>=10'}
+ 
++  standardwebhooks@1.0.0:
++    resolution: {integrity: sha512-BbHGOQK9olHPMvQNHWul6MYlrRTAOKn03rOe4A8O3CLWhNf4YHBqq2HJKKC+sfqpxiBY52pNeesD6jIiLDz8jg==}
++
+   statuses@2.0.2:
+     resolution: {integrity: sha512-DvEy55V3DB7uknRo+4iOGT5fP1slR8wQohVdknigZPMpMstaKJQWhwiYBACJE3Ul2pTnATihhBYnRhZQHGBiRw==}
+     engines: {node: '>= 0.8'}
+@@ -3374,6 +3644,11 @@ packages:
+   tslib@2.8.1:
+     resolution: {integrity: sha512-oJFu94HQb+KVduSUQL7wnpmqnfmLsOA/nAh6b6EH0wCEoK0/mPeXU6c3wKDV83MkOuHPRHtSXKKU99IBazS/2w==}
+ 
++  tsx@4.23.1:
++    resolution: {integrity: sha512-GQHnkIfxyx1wYCOS/wonik5MVRZU9hi1TEZmzGZSCJB1y9YgoZ8H6itNE/u4suE+yLmOzuE4E5S4TZ/ZX2wcWQ==}
++    engines: {node: '>=18.0.0'}
++    hasBin: true
++
+   type-check@0.4.0:
+     resolution: {integrity: sha512-XleUoc9uwGXqjWwXaUTZAmzMcFZ5858QA2vvx1Ur5xIcixXIP+8LnFDgRplU30us6teqdlskFfu+ae4K79Ooew==}
+     engines: {node: '>= 0.8.0'}
+@@ -3534,6 +3809,10 @@ packages:
+     resolution: {integrity: sha512-+QU2zd6OTD8XWIJCbffaiQeH9U73qIqafo1x6V1snCWYGJf6cVE0cDR4D8xRzcEnfI21IFrUPzPGtcPf8AC+Rw==}
+     engines: {node: ^14.17.0 || ^16.13.0 || >=18.0.0}
+ 
++  xtend@4.0.2:
++    resolution: {integrity: sha512-LKYU1iAXJXUgAXn9URjiu+MWhyUXHsvfp7mcuYm9dSUKK0/CjtrUwFAxD82/mCWbtLsGjFIad0wIsod4zrTAEQ==}
++    engines: {node: '>=0.4'}
++
+   y18n@5.0.8:
+     resolution: {integrity: sha512-0pfFzegeDWJHJIAmTLRP2DwHjdF5s7jo9tuztdQxAhINCdvS+3nGINqPd00AphqJR/0LhANUS6/+7SCb98YOfA==}
+     engines: {node: '>=10'}
+@@ -3844,6 +4123,84 @@ snapshots:
+       tslib: 2.8.1
+     optional: true
+ 
++  '@esbuild/aix-ppc64@0.28.1':
++    optional: true
++
++  '@esbuild/android-arm64@0.28.1':
++    optional: true
++
++  '@esbuild/android-arm@0.28.1':
++    optional: true
++
++  '@esbuild/android-x64@0.28.1':
++    optional: true
++
++  '@esbuild/darwin-arm64@0.28.1':
++    optional: true
++
++  '@esbuild/darwin-x64@0.28.1':
++    optional: true
++
++  '@esbuild/freebsd-arm64@0.28.1':
++    optional: true
++
++  '@esbuild/freebsd-x64@0.28.1':
++    optional: true
++
++  '@esbuild/linux-arm64@0.28.1':
++    optional: true
++
++  '@esbuild/linux-arm@0.28.1':
++    optional: true
++
++  '@esbuild/linux-ia32@0.28.1':
++    optional: true
++
++  '@esbuild/linux-loong64@0.28.1':
++    optional: true
++
++  '@esbuild/linux-mips64el@0.28.1':
++    optional: true
++
++  '@esbuild/linux-ppc64@0.28.1':
++    optional: true
++
++  '@esbuild/linux-riscv64@0.28.1':
++    optional: true
++
++  '@esbuild/linux-s390x@0.28.1':
++    optional: true
++
++  '@esbuild/linux-x64@0.28.1':
++    optional: true
++
++  '@esbuild/netbsd-arm64@0.28.1':
++    optional: true
++
++  '@esbuild/netbsd-x64@0.28.1':
++    optional: true
++
++  '@esbuild/openbsd-arm64@0.28.1':
++    optional: true
++
++  '@esbuild/openbsd-x64@0.28.1':
++    optional: true
++
++  '@esbuild/openharmony-arm64@0.28.1':
++    optional: true
++
++  '@esbuild/sunos-x64@0.28.1':
++    optional: true
++
++  '@esbuild/win32-arm64@0.28.1':
++    optional: true
++
++  '@esbuild/win32-ia32@0.28.1':
++    optional: true
++
++  '@esbuild/win32-x64@0.28.1':
++    optional: true
++
+   '@eslint-community/eslint-utils@4.10.1(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))':
+     dependencies:
+       eslint: 9.39.5(jiti@2.7.0)(supports-color@8.1.1)
+@@ -4281,7 +4638,7 @@ snapshots:
+       '@tybys/wasm-util': 0.10.3
+     optional: true
+ 
+-  '@nestjs/cli@11.0.24(@types/node@24.13.3)(prettier@3.9.6)(uglify-js@3.19.3)':
++  '@nestjs/cli@11.0.24(@types/node@24.13.3)(esbuild@0.28.1)(prettier@3.9.6)(uglify-js@3.19.3)':
+     dependencies:
+       '@angular-devkit/core': 19.2.27(chokidar@4.0.3)
+       '@angular-devkit/schematics': 19.2.27(chokidar@4.0.3)
+@@ -4292,14 +4649,14 @@ snapshots:
+       chokidar: 4.0.3
+       cli-table3: 0.6.5
+       commander: 4.1.1
+-      fork-ts-checker-webpack-plugin: 9.1.0(typescript@5.9.3)(webpack@5.106.2(uglify-js@3.19.3))
++      fork-ts-checker-webpack-plugin: 9.1.0(typescript@5.9.3)(webpack@5.106.2(esbuild@0.28.1)(uglify-js@3.19.3))
+       glob: 13.0.6
+       node-emoji: 1.11.0
+       ora: 5.4.1
+       tsconfig-paths: 4.2.0
+       tsconfig-paths-webpack-plugin: 4.2.0
+       typescript: 5.9.3
+-      webpack: 5.106.2(uglify-js@3.19.3)
++      webpack: 5.106.2(esbuild@0.28.1)(uglify-js@3.19.3)
+       webpack-node-externals: 3.0.0
+     transitivePeerDependencies:
+       - '@minify-html/node'
+@@ -4317,7 +4674,7 @@ snapshots:
+       - uglify-js
+       - webpack-cli
+ 
+-  '@nestjs/common@11.1.28(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1)':
++  '@nestjs/common@11.1.28(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1)':
+     dependencies:
+       file-type: 21.3.4(supports-color@8.1.1)
+       iterare: 1.2.1
+@@ -4327,13 +4684,14 @@ snapshots:
+       tslib: 2.8.1
+       uid: 2.0.2
+     optionalDependencies:
++      class-transformer: 0.5.1
+       class-validator: 0.15.1
+     transitivePeerDependencies:
+       - supports-color
+ 
+-  '@nestjs/core@11.1.28(@nestjs/common@11.1.28(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/microservices@11.1.28)(@nestjs/platform-express@11.1.28)(reflect-metadata@0.2.2)(rxjs@7.8.2)':
++  '@nestjs/core@11.1.28(@nestjs/common@11.1.28(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/microservices@11.1.28)(@nestjs/platform-express@11.1.28)(reflect-metadata@0.2.2)(rxjs@7.8.2)':
+     dependencies:
+-      '@nestjs/common': 11.1.28(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1)
++      '@nestjs/common': 11.1.28(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1)
+       fast-safe-stringify: 2.1.1
+       iterare: 1.2.1
+       path-to-regexp: 8.4.2
+@@ -4342,13 +4700,13 @@ snapshots:
+       tslib: 2.8.1
+       uid: 2.0.2
+     optionalDependencies:
+-      '@nestjs/microservices': 11.1.28(@nestjs/common@11.1.28(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.28)(amqp-connection-manager@5.0.0(amqplib@2.0.1))(amqplib@2.0.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)
+-      '@nestjs/platform-express': 11.1.28(@nestjs/common@11.1.28(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.28)(supports-color@8.1.1)
++      '@nestjs/microservices': 11.1.28(@nestjs/common@11.1.28(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.28)(amqp-connection-manager@5.0.0(amqplib@2.0.1))(amqplib@2.0.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)
++      '@nestjs/platform-express': 11.1.28(@nestjs/common@11.1.28(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.28)(supports-color@8.1.1)
+ 
+-  '@nestjs/microservices@11.1.28(@nestjs/common@11.1.28(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.28)(amqp-connection-manager@5.0.0(amqplib@2.0.1))(amqplib@2.0.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)':
++  '@nestjs/microservices@11.1.28(@nestjs/common@11.1.28(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.28)(amqp-connection-manager@5.0.0(amqplib@2.0.1))(amqplib@2.0.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)':
+     dependencies:
+-      '@nestjs/common': 11.1.28(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1)
+-      '@nestjs/core': 11.1.28(@nestjs/common@11.1.28(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/microservices@11.1.28)(@nestjs/platform-express@11.1.28)(reflect-metadata@0.2.2)(rxjs@7.8.2)
++      '@nestjs/common': 11.1.28(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1)
++      '@nestjs/core': 11.1.28(@nestjs/common@11.1.28(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/microservices@11.1.28)(@nestjs/platform-express@11.1.28)(reflect-metadata@0.2.2)(rxjs@7.8.2)
+       iterare: 1.2.1
+       reflect-metadata: 0.2.2
+       rxjs: 7.8.2
+@@ -4357,10 +4715,10 @@ snapshots:
+       amqp-connection-manager: 5.0.0(amqplib@2.0.1)
+       amqplib: 2.0.1
+ 
+-  '@nestjs/platform-express@11.1.28(@nestjs/common@11.1.28(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.28)(supports-color@8.1.1)':
++  '@nestjs/platform-express@11.1.28(@nestjs/common@11.1.28(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.28)(supports-color@8.1.1)':
+     dependencies:
+-      '@nestjs/common': 11.1.28(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1)
+-      '@nestjs/core': 11.1.28(@nestjs/common@11.1.28(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/microservices@11.1.28)(@nestjs/platform-express@11.1.28)(reflect-metadata@0.2.2)(rxjs@7.8.2)
++      '@nestjs/common': 11.1.28(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1)
++      '@nestjs/core': 11.1.28(@nestjs/common@11.1.28(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/microservices@11.1.28)(@nestjs/platform-express@11.1.28)(reflect-metadata@0.2.2)(rxjs@7.8.2)
+       cors: 2.8.6
+       express: 5.2.1(supports-color@8.1.1)
+       multer: 2.2.0
+@@ -4382,14 +4740,14 @@ snapshots:
+     transitivePeerDependencies:
+       - chokidar
+ 
+-  '@nestjs/testing@11.1.28(@nestjs/common@11.1.28(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.28)(@nestjs/microservices@11.1.28)(@nestjs/platform-express@11.1.28)':
++  '@nestjs/testing@11.1.28(@nestjs/common@11.1.28(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.28)(@nestjs/microservices@11.1.28)(@nestjs/platform-express@11.1.28)':
+     dependencies:
+-      '@nestjs/common': 11.1.28(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1)
+-      '@nestjs/core': 11.1.28(@nestjs/common@11.1.28(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/microservices@11.1.28)(@nestjs/platform-express@11.1.28)(reflect-metadata@0.2.2)(rxjs@7.8.2)
++      '@nestjs/common': 11.1.28(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1)
++      '@nestjs/core': 11.1.28(@nestjs/common@11.1.28(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/microservices@11.1.28)(@nestjs/platform-express@11.1.28)(reflect-metadata@0.2.2)(rxjs@7.8.2)
+       tslib: 2.8.1
+     optionalDependencies:
+-      '@nestjs/microservices': 11.1.28(@nestjs/common@11.1.28(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.28)(amqp-connection-manager@5.0.0(amqplib@2.0.1))(amqplib@2.0.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)
+-      '@nestjs/platform-express': 11.1.28(@nestjs/common@11.1.28(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.28)(supports-color@8.1.1)
++      '@nestjs/microservices': 11.1.28(@nestjs/common@11.1.28(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.28)(amqp-connection-manager@5.0.0(amqplib@2.0.1))(amqplib@2.0.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)
++      '@nestjs/platform-express': 11.1.28(@nestjs/common@11.1.28(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.28)(supports-color@8.1.1)
+ 
+   '@noble/hashes@1.8.0': {}
+ 
+@@ -4402,6 +4760,15 @@ snapshots:
+ 
+   '@pkgr/core@0.3.6': {}
+ 
++  '@prisma/adapter-pg@7.9.1':
++    dependencies:
++      '@prisma/driver-adapter-utils': 7.9.1
++      '@types/pg': 8.20.0
++      pg: 8.22.0
++      postgres-array: 3.0.4
++    transitivePeerDependencies:
++      - pg-native
++
+   '@prisma/client-runtime-utils@7.9.1': {}
+ 
+   '@prisma/client@7.9.1(prisma@7.9.1(@types/react@19.2.17)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(typescript@5.9.3))(typescript@5.9.3)':
+@@ -4444,6 +4811,10 @@ snapshots:
+     transitivePeerDependencies:
+       - typescript
+ 
++  '@prisma/driver-adapter-utils@7.9.1':
++    dependencies:
++      '@prisma/debug': 7.9.1
++
+   '@prisma/engines-version@7.9.0-1.e922089b7d7502aff4249d5da3420f6fa55fc6ad': {}
+ 
+   '@prisma/engines@7.9.1':
+@@ -4559,6 +4930,8 @@ snapshots:
+     dependencies:
+       '@sinonjs/commons': 3.0.1
+ 
++  '@stablelib/base64@1.0.1': {}
++
+   '@standard-schema/spec@1.1.0': {}
+ 
+   '@tokenizer/inflate@0.4.1(supports-color@8.1.1)':
+@@ -4699,6 +5072,12 @@ snapshots:
+     dependencies:
+       undici-types: 7.18.2
+ 
++  '@types/pg@8.20.0':
++    dependencies:
++      '@types/node': 24.13.3
++      pg-protocol: 1.15.0
++      pg-types: 2.2.0
++
+   '@types/qs@6.15.1': {}
+ 
+   '@types/range-parser@1.2.7': {}
+@@ -5345,6 +5724,8 @@ snapshots:
+ 
+   cjs-module-lexer@2.2.0: {}
+ 
++  class-transformer@0.5.1: {}
++
+   class-validator@0.15.1:
+     dependencies:
+       '@types/validator': 13.15.10
+@@ -5595,6 +5976,35 @@ snapshots:
+       has-tostringtag: 1.0.2
+       hasown: 2.0.4
+ 
++  esbuild@0.28.1:
++    optionalDependencies:
++      '@esbuild/aix-ppc64': 0.28.1
++      '@esbuild/android-arm': 0.28.1
++      '@esbuild/android-arm64': 0.28.1
++      '@esbuild/android-x64': 0.28.1
++      '@esbuild/darwin-arm64': 0.28.1
++      '@esbuild/darwin-x64': 0.28.1
++      '@esbuild/freebsd-arm64': 0.28.1
++      '@esbuild/freebsd-x64': 0.28.1
++      '@esbuild/linux-arm': 0.28.1
++      '@esbuild/linux-arm64': 0.28.1
++      '@esbuild/linux-ia32': 0.28.1
++      '@esbuild/linux-loong64': 0.28.1
++      '@esbuild/linux-mips64el': 0.28.1
++      '@esbuild/linux-ppc64': 0.28.1
++      '@esbuild/linux-riscv64': 0.28.1
++      '@esbuild/linux-s390x': 0.28.1
++      '@esbuild/linux-x64': 0.28.1
++      '@esbuild/netbsd-arm64': 0.28.1
++      '@esbuild/netbsd-x64': 0.28.1
++      '@esbuild/openbsd-arm64': 0.28.1
++      '@esbuild/openbsd-x64': 0.28.1
++      '@esbuild/openharmony-arm64': 0.28.1
++      '@esbuild/sunos-x64': 0.28.1
++      '@esbuild/win32-arm64': 0.28.1
++      '@esbuild/win32-ia32': 0.28.1
++      '@esbuild/win32-x64': 0.28.1
++
+   escalade@3.2.0: {}
+ 
+   escape-html@1.0.3: {}
+@@ -5778,6 +6188,8 @@ snapshots:
+ 
+   fast-safe-stringify@2.1.1: {}
+ 
++  fast-sha256@1.3.0: {}
++
+   fast-uri@3.1.4: {}
+ 
+   fb-watchman@2.0.2:
+@@ -5840,7 +6252,7 @@ snapshots:
+       cross-spawn: 7.0.6
+       signal-exit: 4.1.0
+ 
+-  fork-ts-checker-webpack-plugin@9.1.0(typescript@5.9.3)(webpack@5.106.2(uglify-js@3.19.3)):
++  fork-ts-checker-webpack-plugin@9.1.0(typescript@5.9.3)(webpack@5.106.2(esbuild@0.28.1)(uglify-js@3.19.3)):
+     dependencies:
+       '@babel/code-frame': 7.29.7
+       chalk: 4.1.2
+@@ -5855,7 +6267,7 @@ snapshots:
+       semver: 7.8.5
+       tapable: 2.3.3
+       typescript: 5.9.3
+-      webpack: 5.106.2(uglify-js@3.19.3)
++      webpack: 5.106.2(esbuild@0.28.1)(uglify-js@3.19.3)
+ 
+   form-data@4.0.6:
+     dependencies:
+@@ -6707,6 +7119,41 @@ snapshots:
+ 
+   perfect-debounce@2.1.0: {}
+ 
++  pg-cloudflare@1.4.0:
++    optional: true
++
++  pg-connection-string@2.14.0: {}
++
++  pg-int8@1.0.1: {}
++
++  pg-pool@3.14.0(pg@8.22.0):
++    dependencies:
++      pg: 8.22.0
++
++  pg-protocol@1.15.0: {}
++
++  pg-types@2.2.0:
++    dependencies:
++      pg-int8: 1.0.1
++      postgres-array: 2.0.0
++      postgres-bytea: 1.0.1
++      postgres-date: 1.0.7
++      postgres-interval: 1.2.0
++
++  pg@8.22.0:
++    dependencies:
++      pg-connection-string: 2.14.0
++      pg-pool: 3.14.0(pg@8.22.0)
++      pg-protocol: 1.15.0
++      pg-types: 2.2.0
++      pgpass: 1.0.5
++    optionalDependencies:
++      pg-cloudflare: 1.4.0
++
++  pgpass@1.0.5:
++    dependencies:
++      split2: 4.2.0
++
+   picocolors@1.1.1: {}
+ 
+   picomatch@2.3.2: {}
+@@ -6729,6 +7176,20 @@ snapshots:
+ 
+   pluralize@8.0.0: {}
+ 
++  postal-mime@2.7.5: {}
++
++  postgres-array@2.0.0: {}
++
++  postgres-array@3.0.4: {}
++
++  postgres-bytea@1.0.1: {}
++
++  postgres-date@1.0.7: {}
++
++  postgres-interval@1.2.0:
++    dependencies:
++      xtend: 4.0.2
++
+   postgres@3.4.7: {}
+ 
+   prelude-ls@1.2.1: {}
+@@ -6830,6 +7291,11 @@ snapshots:
+ 
+   require-from-string@2.0.2: {}
+ 
++  resend@6.18.1:
++    dependencies:
++      postal-mime: 2.7.5
++      standardwebhooks: 1.0.0
++
+   resolve-cwd@3.0.0:
+     dependencies:
+       resolve-from: 5.0.0
+@@ -6979,6 +7445,8 @@ snapshots:
+ 
+   source-map@0.7.6: {}
+ 
++  split2@4.2.0: {}
++
+   sprintf-js@1.0.3: {}
+ 
+   sqlstring@2.3.3: {}
+@@ -6987,6 +7455,11 @@ snapshots:
+     dependencies:
+       escape-string-regexp: 2.0.0
+ 
++  standardwebhooks@1.0.0:
++    dependencies:
++      '@stablelib/base64': 1.0.1
++      fast-sha256: 1.3.0
++
+   statuses@2.0.2: {}
+ 
+   std-env@3.10.0: {}
+@@ -7072,14 +7545,15 @@ snapshots:
+ 
+   tapable@2.3.3: {}
+ 
+-  terser-webpack-plugin@5.6.1(uglify-js@3.19.3)(webpack@5.106.2(uglify-js@3.19.3)):
++  terser-webpack-plugin@5.6.1(esbuild@0.28.1)(uglify-js@3.19.3)(webpack@5.106.2(esbuild@0.28.1)(uglify-js@3.19.3)):
+     dependencies:
+       '@jridgewell/trace-mapping': 0.3.31
+       jest-worker: 27.5.1
+       schema-utils: 4.3.3
+       terser: 5.49.0
+-      webpack: 5.106.2(uglify-js@3.19.3)
++      webpack: 5.106.2(esbuild@0.28.1)(uglify-js@3.19.3)
+     optionalDependencies:
++      esbuild: 0.28.1
+       uglify-js: 3.19.3
+ 
+   terser@5.49.0:
+@@ -7114,7 +7588,7 @@ snapshots:
+     dependencies:
+       typescript: 5.9.3
+ 
+-  ts-jest@29.4.12(@babel/core@7.29.7(supports-color@8.1.1))(@jest/transform@30.4.1(supports-color@8.1.1))(@jest/types@30.4.1)(babel-jest@30.4.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(jest-util@30.4.1)(jest@30.4.2(@types/node@24.13.3)(supports-color@8.1.1)(ts-node@10.9.2(@types/node@24.13.3)(typescript@5.9.3)))(typescript@5.9.3):
++  ts-jest@29.4.12(@babel/core@7.29.7(supports-color@8.1.1))(@jest/transform@30.4.1(supports-color@8.1.1))(@jest/types@30.4.1)(babel-jest@30.4.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(esbuild@0.28.1)(jest-util@30.4.1)(jest@30.4.2(@types/node@24.13.3)(supports-color@8.1.1)(ts-node@10.9.2(@types/node@24.13.3)(typescript@5.9.3)))(typescript@5.9.3):
+     dependencies:
+       bs-logger: 0.2.6
+       fast-json-stable-stringify: 2.1.0
+@@ -7132,15 +7606,16 @@ snapshots:
+       '@jest/transform': 30.4.1(supports-color@8.1.1)
+       '@jest/types': 30.4.1
+       babel-jest: 30.4.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1)
++      esbuild: 0.28.1
+       jest-util: 30.4.1
+ 
+-  ts-loader@9.6.2(typescript@5.9.3)(webpack@5.106.2(uglify-js@3.19.3)):
++  ts-loader@9.6.2(typescript@5.9.3)(webpack@5.106.2(esbuild@0.28.1)(uglify-js@3.19.3)):
+     dependencies:
+       chalk: 4.1.2
+       picomatch: 4.0.5
+       source-map: 0.7.6
+       typescript: 5.9.3
+-      webpack: 5.106.2(uglify-js@3.19.3)
++      webpack: 5.106.2(esbuild@0.28.1)(uglify-js@3.19.3)
+ 
+   ts-node@10.9.2(@types/node@24.13.3)(typescript@5.9.3):
+     dependencies:
+@@ -7175,6 +7650,12 @@ snapshots:
+ 
+   tslib@2.8.1: {}
+ 
++  tsx@4.23.1:
++    dependencies:
++      esbuild: 0.28.1
++    optionalDependencies:
++      fsevents: 2.3.3
++
+   type-check@0.4.0:
+     dependencies:
+       prelude-ls: 1.2.1
+@@ -7297,7 +7778,7 @@ snapshots:
+ 
+   webpack-sources@3.5.1: {}
+ 
+-  webpack@5.106.2(uglify-js@3.19.3):
++  webpack@5.106.2(esbuild@0.28.1)(uglify-js@3.19.3):
+     dependencies:
+       '@types/eslint-scope': 3.7.7
+       '@types/estree': 1.0.9
+@@ -7320,7 +7801,7 @@ snapshots:
+       neo-async: 2.6.2
+       schema-utils: 4.3.3
+       tapable: 2.3.3
+-      terser-webpack-plugin: 5.6.1(uglify-js@3.19.3)(webpack@5.106.2(uglify-js@3.19.3))
++      terser-webpack-plugin: 5.6.1(esbuild@0.28.1)(uglify-js@3.19.3)(webpack@5.106.2(esbuild@0.28.1)(uglify-js@3.19.3))
+       watchpack: 2.5.2
+       webpack-sources: 3.5.1
+     transitivePeerDependencies:
+@@ -7370,6 +7851,8 @@ snapshots:
+       imurmurhash: 0.1.4
+       signal-exit: 4.1.0
+ 
++  xtend@4.0.2: {}
++
+   y18n@5.0.8: {}
+ 
+   yallist@3.1.1: {}
+diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
+index 09e4529..9a5a86b 100644
+--- a/pnpm-workspace.yaml
++++ b/pnpm-workspace.yaml
+@@ -1,4 +1,5 @@
+ allowBuilds:
+   '@prisma/engines': false
++  esbuild: set this to true or false
+   prisma: false
+   unrs-resolver: false
+diff --git a/prisma/seed.ts b/prisma/seed.ts
+index 600277a..23794db 100644
+--- a/prisma/seed.ts
++++ b/prisma/seed.ts
+@@ -1,6 +1,14 @@
+ import { PrismaClient } from './generated/client';
++import 'dotenv/config';
++import { PrismaPg } from '@prisma/adapter-pg';
+ 
+-const prisma = new PrismaClient();
++const adapter = new PrismaPg({
++  connectionString: process.env.DATABASE_URL!,
++});
++
++const prisma = new PrismaClient({
++  adapter,
++});
+ 
+ async function main() {
+   console.log('Seeding database...');
+@@ -8,12 +16,11 @@ async function main() {
+   // 1. Create a dummy User
+   const user = await prisma.user.create({
+     data: {
+-      email: 'test@dummy.com',
+-      phoneNumber: '+1234567890',
++      email: process.env.PERSONAL_EMAIL,
++      phoneNumber: process.env.PERSONAL_PHONE_NUMBER,
+       fcmToken: 'dummy-fcm-token-123',
+       whatsappCloudToken: 'dummy-whatsapp-token',
+-      // Opted out of SMS, but wants everything else
+-      notPreferred: { sms: true },
++      notPreferred: {},
+     },
+   });
+ 

@@ -10,7 +10,9 @@ export class EmailWorkerController {
 
   @EventPattern('channel.email')
   async handleEmailDispatch(@Payload() data: any) {
-    this.logger.log(`Received email task for notification: ${data.notificationId}`);
+    this.logger.log(
+      `Received email task for notification: ${data.notificationId}`,
+    );
     await this.emailService.sendEmail(data);
   }
 }

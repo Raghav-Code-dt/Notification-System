@@ -1,6 +1,14 @@
 import { PrismaClient } from './generated/client';
+import 'dotenv/config';
+import { PrismaPg } from '@prisma/adapter-pg';
 
-const prisma = new PrismaClient();
+const adapter = new PrismaPg({
+  connectionString: process.env.DATABASE_URL!,
+});
+
+const prisma = new PrismaClient({
+  adapter,
+});
 
 async function main() {
   console.log('Seeding database...');
@@ -8,12 +16,11 @@ async function main() {
   // 1. Create a dummy User
   const user = await prisma.user.create({
     data: {
-      email: 'test@dummy.com',
-      phoneNumber: '+1234567890',
+      email: process.env.PERSONAL_EMAIL,
+      phoneNumber: process.env.PERSONAL_PHONE_NUMBER,
       fcmToken: 'dummy-fcm-token-123',
       whatsappCloudToken: 'dummy-whatsapp-token',
-      // Opted out of SMS, but wants everything else
-      notPreferred: { sms: true },
+      notPreferred: {},
     },
   });
 

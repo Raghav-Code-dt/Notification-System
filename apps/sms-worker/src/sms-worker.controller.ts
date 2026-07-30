@@ -1,12 +1,16 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Logger } from '@nestjs/common';
+import { EventPattern, Payload } from '@nestjs/microservices';
 import { SmsWorkerService } from './sms-worker.service';
 
 @Controller()
 export class SmsWorkerController {
+  private readonly logger = new Logger(SmsWorkerController.name);
+
   constructor(private readonly smsWorkerService: SmsWorkerService) {}
 
-  @Get()
-  getHello(): string {
-    return this.smsWorkerService.getHello();
+  @EventPattern('channel.sms')
+  async handleSmsTask(@Payload() data: any) {
+    this.logger.log(`Received SMS task for notification: ${data.notificationId}`);
+    await this.smsWorkerService.sendSms(data);
   }
 }

@@ -1,7 +1,7 @@
 import { NestFactory } from '@nestjs/core';
 import { NotificationOrchestratorModule } from './notification-orchestrator.module';
 import { MicroserviceOptions, Transport } from '@nestjs/microservices';
-import { RMQ_URL, QUEUES } from '@app/messaging';
+import { QUEUES, RMQ_URL, GlobalRpcExceptionFilter } from '@app/messaging';
 
 async function bootstrap() {
   const app = await NestFactory.createMicroservice<MicroserviceOptions>(
@@ -15,11 +15,14 @@ async function bootstrap() {
           durable: true,
           arguments: {
             'x-max-priority': 10,
+            'x-dead-letter-exchange': '',
+            'x-dead-letter-routing-key': QUEUES.DLQ,
           },
         },
       },
     },
   );
+  app.useGlobalFilters(new GlobalRpcExceptionFilter());
   await app.listen();
   console.log('Notification Orchestrator Microservice is listening...');
 }

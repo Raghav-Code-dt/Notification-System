@@ -24,6 +24,12 @@ export class NotificationOrchestratorController {
     await this.orchestratorService.processNotification(data);
   }
 
+  @EventPattern('notification.status.update')
+  async handleStatusUpdate(@Payload() data: any) {
+    this.logger.log(`Status update received for notification: ${data.notificationId} -> ${data.status}`);
+    await this.orchestratorService.updateNotificationStatus(data.notificationId, data.status, data.error);
+  }
+
   @EventPattern('notification.broadcast')
   async handleBroadcastNotification(@Payload() data: any) {
     this.logger.log(`Processing massive broadcast...`);

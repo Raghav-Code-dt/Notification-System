@@ -21,6 +21,15 @@ export class RabbitmqPublisherService implements OnModuleInit, OnModuleDestroy {
         // 1. Assert Dead Letter Queue
         await channel.assertQueue(QUEUES.DLQ, { durable: true });
 
+        await channel.assertQueue(QUEUES.INCOMING_NOTIFICATIONS, {
+          durable: true,
+          arguments: {
+            'x-max-priority': 10,
+            'x-dead-letter-exchange': '',
+            'x-dead-letter-routing-key': QUEUES.DLQ,
+          },
+        });
+
         // 2. Assert Delayed Notifications Exchange & Bindings
         await channel.assertExchange(
           EXCHANGES.DELAYED_NOTIFICATIONS,
@@ -33,8 +42,27 @@ export class RabbitmqPublisherService implements OnModuleInit, OnModuleDestroy {
         await channel.bindQueue(
           QUEUES.INCOMING_NOTIFICATIONS,
           EXCHANGES.DELAYED_NOTIFICATIONS,
-          'notification.route',
+          'notification.process',
         );
+        
+        await channel.bindQueue(
+          QUEUES.INCOMING_NOTIFICATIONS,
+          EXCHANGES.DELAYED_NOTIFICATIONS,
+          'notification.status.update',
+        );
+
+        // Bind channel queues to the delayed exchange so they can receive retries
+        const channelKeys = [
+          { name: QUEUES.EMAIL, key: 'channel.email' },
+          { name: QUEUES.SMS, key: 'channel.sms' },
+          { name: QUEUES.WHATSAPP, key: 'channel.whatsapp' },
+          { name: QUEUES.PUSH, key: 'channel.push' },
+          { name: QUEUES.IN_APP, key: 'channel.inapp' },
+        ];
+        
+        for (const ch of channelKeys) {
+          await channel.bindQueue(ch.name, EXCHANGES.DELAYED_NOTIFICATIONS, ch.key);
+        }
 
         // 3. Assert Channel Dispatch Topic Exchange
         await channel.assertExchange(EXCHANGES.CHANNEL_DISPATCH, 'topic', {
@@ -55,6 +83,7 @@ export class RabbitmqPublisherService implements OnModuleInit, OnModuleDestroy {
           await channel.assertQueue(ch.name, {
             durable: true,
             arguments: {
+              'x-max-priority': 10,
               'x-dead-letter-exchange': '',
               'x-dead-letter-routing-key': QUEUES.DLQ,
             },
@@ -80,19 +109,19 @@ export class RabbitmqPublisherService implements OnModuleInit, OnModuleDestroy {
   /**
    * Publishes a message to the delayed exchange.
    */
-  async scheduleNotification(payload: any, delayMs: number, priority?: number) {
+  async scheduleNotification(routingKey: string, payload: any, delayMs: number, priority?: number) {
     const headers: any = { 'x-delay': delayMs };
     const options: any = { headers };
     if (priority !== undefined) options.priority = priority;
 
     const nestjsPayload = {
-      pattern: 'notification.process',
+      pattern: routingKey,
       data: payload,
     };
 
     return this.channelWrapper.publish(
       EXCHANGES.DELAYED_NOTIFICATIONS,
-      'notification.route',
+      routingKey,
       Buffer.from(JSON.stringify(nestjsPayload)),
       options
     );
@@ -115,6 +144,22 @@ export class RabbitmqPublisherService implements OnModuleInit, OnModuleDestroy {
       routingKey,
       Buffer.from(JSON.stringify(nestjsPayload)),
       options
+    );
+  }
+
+  /**
+   * Publishes a status update back to the orchestrator.
+   */
+  async publishStatusUpdate(notificationId: string, status: 'SENT' | 'FAILED', errorMsg?: string) {
+    const nestjsPayload = {
+      pattern: 'notification.status.update',
+      data: { notificationId, status, error: errorMsg },
+    };
+
+    return this.channelWrapper.publish(
+      EXCHANGES.DELAYED_NOTIFICATIONS,
+      'notification.status.update',
+      Buffer.from(JSON.stringify(nestjsPayload)),
     );
   }
 }
