@@ -23,12 +23,13 @@ export class NotificationOrchestratorService {
     templateId: string;
     payload?: Record<string, unknown> | null;
     priority?: number | null;
+    channels?: string[] | null;
   }) {
-    const { notificationId, userId, templateId, payload, priority } = data;
+    const { notificationId, userId, templateId, payload, priority, channels } = data;
 
     const user = await this.db.user.findUnique({ where: { id: userId } });
     const template = await this.db.template.findUnique({
-      where: { name: templateId },
+      where: { id: templateId },
     });
 
     if (!user || !template) {
@@ -46,7 +47,7 @@ export class NotificationOrchestratorService {
     let compiledSubject = template.subject || '';
     if (payload) {
       for (const [key, value] of Object.entries(payload)) {
-        const regex = new RegExp(`{{${key}}}`, 'g');
+        const regex = new RegExp(`\\{\\{${key}\\}\\}`, 'gi');
         compiledBody = compiledBody.replace(regex, String(value));
         compiledSubject = compiledSubject.replace(regex, String(value));
       }
@@ -60,45 +61,49 @@ export class NotificationOrchestratorService {
       subject: compiledSubject,
       contact: {
         email: user.email,
-        phone: user.phoneNumber,
-        fcm: user.fcmToken,
-        whatsapp: user.whatsappCloudToken,
+        phoneNumber: user.phoneNumber,
+        fcmToken: user.fcmToken,
+        whatsappCloudToken: user.whatsappCloudToken,
       },
     };
 
     // Dispatch via Topic Exchange! No more direct coupling to specific queues!
     const publishPromises: Array<Promise<any>> = [];
 
-    if (!preferences.email && user.email) {
+    // If channels array is provided and not empty, we only send to those channels
+    const targetChannels = channels && channels.length > 0 ? channels : null;
+    const shouldSend = (channelName: string) => !targetChannels || targetChannels.includes(channelName);
+
+    if (shouldSend('email') && !preferences.email && user.email) {
       publishPromises.push(
         this.rabbitmqPublisher.dispatchToChannel(
           'channel.email',
           dispatchPayload,
-          priority,
+          priority ?? undefined,
         ),
       );
     }
-    if (!preferences.sms && user.phoneNumber) {
-      publishPromises.push(this.rabbitmqPublisher.dispatchToChannel('channel.sms', dispatchPayload, priority));
+    if (shouldSend('sms') && !preferences.sms && user.phoneNumber) {
+      publishPromises.push(this.rabbitmqPublisher.dispatchToChannel('channel.sms', dispatchPayload, priority ?? undefined));
     }
-    if (!preferences.whatsapp && user.whatsappCloudToken) {
-      publishPromises.push(this.rabbitmqPublisher.dispatchToChannel('channel.whatsapp', dispatchPayload, priority));
+    if (shouldSend('whatsapp') && !preferences.whatsapp && user.whatsappCloudToken) {
+      publishPromises.push(this.rabbitmqPublisher.dispatchToChannel('channel.whatsapp', dispatchPayload, priority ?? undefined));
     }
-    if (!preferences.push && user.fcmToken) {
+    if (shouldSend('push') && !preferences.push && user.fcmToken) {
       publishPromises.push(
         this.rabbitmqPublisher.dispatchToChannel(
           'channel.push',
           dispatchPayload,
-          priority,
+          priority ?? undefined,
         ),
       );
     }
-    if (!preferences.inApp) {
+    if (shouldSend('inapp') && !preferences.inApp) {
       publishPromises.push(
         this.rabbitmqPublisher.dispatchToChannel(
           'channel.inapp',
           dispatchPayload,
-          priority,
+          priority ?? undefined,
         ),
       );
     }
@@ -117,7 +122,7 @@ export class NotificationOrchestratorService {
     this.logger.log(`Starting massive fan-out for template: ${templateId}`);
 
     const batchSize = 500;
-    let cursor = null;
+    let cursor: string | null = null;
     let hasMore = true;
 
     while (hasMore) {
@@ -163,5 +168,26 @@ export class NotificationOrchestratorService {
       );
     }
     this.logger.log(`Finished massive broadcast fan-out.`);
+  }
+
+  async updateNotificationStatus(notificationId: string, status: 'SENT' | 'FAILED' | 'READ', error?: string) {
+    if (error) {
+      this.logger.error(`Status update FAILED for ${notificationId}: ${error}`);
+    } else {
+      this.logger.log(`Status update ${status} for ${notificationId}`);
+    }
+
+    try {
+      await this.db.notification.update({
+        where: { id: notificationId },
+        data: {
+          status: status,
+          sentAt: status === 'SENT' ? new Date() : undefined,
+          readAt: status === 'READ' ? new Date() : undefined,
+        },
+      });
+    } catch (err: any) {
+      this.logger.error(`Failed to update DB for notification ${notificationId}: ${err.message}`);
+    }
   }
 }

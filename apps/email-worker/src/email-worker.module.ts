@@ -1,11 +1,16 @@
 import { Module } from '@nestjs/common';
 import { EmailWorkerController } from './email-worker.controller';
 import { EmailWorkerService } from './email-worker.service';
-import { DatabaseModule } from '@app/database';
+import { ConfigModule } from '@nestjs/config';
 import { MessagingModule } from '@app/messaging';
 
 @Module({
-  imports: [DatabaseModule, MessagingModule],
+  imports: [
+    MessagingModule,
+    ConfigModule.forRoot({
+      isGlobal: true,
+    }),
+  ],
   controllers: [EmailWorkerController],
   providers: [EmailWorkerService],
 })

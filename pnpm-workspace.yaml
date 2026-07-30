@@ -1,4 +1,8 @@
 allowBuilds:
+  '@firebase/util': true
   '@prisma/engines': false
+  '@scarf/scarf': true
+  esbuild: true
   prisma: false
+  protobufjs: true
   unrs-resolver: false

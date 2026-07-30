@@ -19,6 +19,10 @@ export class ApiGatewayService {
     private readonly db: DatabaseService,
   ) {}
 
+  getHello(): string {
+    return `API Gateway is up and running at port 3000`;
+  }
+
   async createNotification(dto: CreateNotificationDto) {
     const notification = await this.db.notification.create({
       data: {
@@ -33,10 +37,12 @@ export class ApiGatewayService {
       userId: dto.userId,
       templateId: dto.templateId,
       payload: dto.payload,
+      channels: dto.channels,
     };
 
     if (dto.delayMs && dto.delayMs > 0) {
       await this.rabbitmqPublisher.scheduleNotification(
+        'notification.process',
         payload,
         dto.delayMs,
         dto.priority,
@@ -74,6 +80,7 @@ export class ApiGatewayService {
 
       if (dto.delayMs && dto.delayMs > 0) {
         return this.rabbitmqPublisher.scheduleNotification(
+          'notification.process',
           payload,
           dto.delayMs,
           dto.priority,
