@@ -28,7 +28,10 @@ export class ApiGatewayController {
   @Post()
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Create a single notification' })
-  @ApiResponse({ status: 201, description: 'The notification was accepted for processing.' })
+  @ApiResponse({
+    status: 201,
+    description: 'The notification was accepted for processing.',
+  })
   async createNotification(@Body() dto: CreateNotificationDto) {
     return this.apiGatewayService.createNotification(dto);
   }

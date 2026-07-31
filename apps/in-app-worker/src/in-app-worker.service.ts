@@ -1,5 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { RabbitmqPublisherService } from '@app/messaging';
+import {
+  RabbitmqPublisherService,
+  NotificationJobPayload,
+} from '@app/messaging';
 
 @Injectable()
 export class InAppWorkerService {
@@ -7,7 +10,7 @@ export class InAppWorkerService {
 
   constructor(private readonly rabbitmqPublisher: RabbitmqPublisherService) {}
 
-  async sendInApp(data: any) {
+  async sendInApp(data: NotificationJobPayload) {
     const { notificationId, body } = data;
 
     this.logger.log(`Broadcasting In-App Notification (WebSocket)...`);

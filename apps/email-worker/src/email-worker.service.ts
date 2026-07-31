@@ -1,17 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { RabbitmqPublisherService } from '@app/messaging';
+import {
+  RabbitmqPublisherService,
+  NotificationJobPayload,
+} from '@app/messaging';
 import { Resend } from 'resend';
-
-type EmailPayload = {
-  notificationId: string;
-  contact: {
-    email: string;
-  };
-  subject?: string;
-  body: string;
-  priority?: number;
-  retryCount?: number;
-};
 
 @Injectable()
 export class EmailWorkerService {
@@ -19,9 +11,7 @@ export class EmailWorkerService {
   private readonly MAX_RETRIES = 5;
   private readonly resend: Resend;
 
-  constructor(
-    private readonly rabbitmqPublisher: RabbitmqPublisherService,
-  ) {
+  constructor(private readonly rabbitmqPublisher: RabbitmqPublisherService) {
     const apiKey = process.env.RESEND_API_KEY;
     if (!apiKey) {
       throw new Error('RESEND_API_KEY environment variable is not set');
@@ -29,7 +19,7 @@ export class EmailWorkerService {
     this.resend = new Resend(apiKey);
   }
 
-  async sendEmail(data: EmailPayload) {
+  async sendEmail(data: NotificationJobPayload) {
     const {
       notificationId,
       contact,
@@ -60,30 +50,46 @@ export class EmailWorkerService {
         throw new Error(error.message);
       }
 
-      this.logger.log(`Email successfully sent to ${contact.email} (Resend ID: ${resendData?.id})`);
+      this.logger.log(
+        `Email successfully sent to ${contact.email} (Resend ID: ${resendData?.id})`,
+      );
 
       // Update Database Status via Message
       await this.rabbitmqPublisher.publishStatusUpdate(notificationId, 'SENT');
-
-    } catch (error: any) {
-      this.logger.error(`Failed to send email for ${notificationId}: ${error.message}`);
+    } catch (error: unknown) {
+      const errorMessage =
+        error instanceof Error ? error.message : String(error);
+      this.logger.error(
+        `Failed to send email for ${notificationId}: ${errorMessage}`,
+      );
 
       if (retryCount < this.MAX_RETRIES) {
         // EXPONENTIAL BACKOFF: 2s, 4s, 8s, 16s, 32s
         const backoffMs = Math.pow(2, retryCount + 1) * 1000;
-        
+
         this.logger.warn(`Scheduling retry in ${backoffMs}ms...`);
-        
+
         const retryPayload = {
           ...data,
           retryCount: retryCount + 1,
         };
 
         // Publish back to Delayed Exchange
-        await this.rabbitmqPublisher.scheduleNotification('channel.email', retryPayload, backoffMs, priority);
+        await this.rabbitmqPublisher.scheduleNotification(
+          'channel.email',
+          retryPayload,
+          backoffMs,
+          priority,
+        );
       } else {
-        this.logger.error(`Max retries reached for ${notificationId}. Marking as FAILED.`);
-        await this.rabbitmqPublisher.publishStatusUpdate(notificationId, 'FAILED', error.message);
+        this.logger.error(
+          `Max retries reached for ${notificationId}. Marking as FAILED.`,
+        );
+        await this.rabbitmqPublisher.publishStatusUpdate(
+          notificationId,
+          'FAILED',
+          errorMessage,
+        );
       }
     }
   }

@@ -11,12 +11,17 @@ describe('NotificationProgressServiceController', () => {
       providers: [NotificationProgressServiceService],
     }).compile();
 
-    notificationProgressServiceController = app.get<NotificationProgressServiceController>(NotificationProgressServiceController);
+    notificationProgressServiceController =
+      app.get<NotificationProgressServiceController>(
+        NotificationProgressServiceController,
+      );
   });
 
   describe('root', () => {
     it('should return "Hello World!"', () => {
-      expect(notificationProgressServiceController.getHello()).toBe('Hello World!');
+      expect(notificationProgressServiceController.getHello()).toBe(
+        'Hello World!',
+      );
     });
   });
 });

@@ -1,13 +1,26 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsString, IsNotEmpty, IsOptional, IsNumber, Min, Max } from 'class-validator';
+import {
+  IsString,
+  IsNotEmpty,
+  IsOptional,
+  IsNumber,
+  Min,
+  Max,
+} from 'class-validator';
 
 export class CreateBroadcastDto {
-  @ApiProperty({ description: 'The template ID to broadcast', example: 'template-xyz' })
+  @ApiProperty({
+    description: 'The template ID to broadcast',
+    example: 'template-xyz',
+  })
   @IsString()
   @IsNotEmpty()
   templateId: string;
 
-  @ApiPropertyOptional({ description: 'Dynamic payload for the template', example: { event: 'Global Sale' } })
+  @ApiPropertyOptional({
+    description: 'Dynamic payload for the template',
+    example: { event: 'Global Sale' },
+  })
   @IsOptional()
   payload?: Record<string, any>;
 

@@ -1,4 +1,9 @@
-import { Catch, RpcExceptionFilter, ArgumentsHost, Logger } from '@nestjs/common';
+import {
+  Catch,
+  RpcExceptionFilter,
+  ArgumentsHost,
+  Logger,
+} from '@nestjs/common';
 import { Observable, throwError } from 'rxjs';
 import { RpcException } from '@nestjs/microservices';
 
@@ -6,10 +11,10 @@ import { RpcException } from '@nestjs/microservices';
 export class GlobalRpcExceptionFilter implements RpcExceptionFilter {
   private readonly logger = new Logger('RpcExceptionHandler');
 
-  catch(exception: any, host: ArgumentsHost): Observable<any> {
+  catch(exception: unknown, host: ArgumentsHost): Observable<unknown> {
     const ctx = host.switchToRpc();
     const data = ctx.getData();
-    
+
     // NestJS uses different context objects depending on the transport.
     let pattern = 'unknown-pattern';
     if (typeof ctx.getContext === 'function') {
@@ -18,10 +23,14 @@ export class GlobalRpcExceptionFilter implements RpcExceptionFilter {
     }
 
     // Format the error cleanly instead of dumping massive stack traces
-    const errorMessage = exception?.message || exception?.toString() || 'Unknown error';
-    const errorName = exception?.name || 'Exception';
+    const errorMessage =
+      exception instanceof Error ? exception.message : String(exception);
+    const errorName = exception instanceof Error ? exception.name : 'Exception';
 
-    this.logger.error(`[Pattern: ${pattern}] ${errorName}: ${errorMessage}`, `Payload: ${JSON.stringify(data)}`);
+    this.logger.error(
+      `[Pattern: ${pattern}] ${errorName}: ${errorMessage}`,
+      `Payload: ${JSON.stringify(data)}`,
+    );
 
     return throwError(() => new RpcException(errorMessage));
   }

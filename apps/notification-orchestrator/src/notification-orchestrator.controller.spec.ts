@@ -11,12 +11,17 @@ describe('NotificationOrchestratorController', () => {
       providers: [NotificationOrchestratorService],
     }).compile();
 
-    notificationOrchestratorController = app.get<NotificationOrchestratorController>(NotificationOrchestratorController);
+    notificationOrchestratorController =
+      app.get<NotificationOrchestratorController>(
+        NotificationOrchestratorController,
+      );
   });
 
   describe('root', () => {
     it('should return "Hello World!"', () => {
-      expect(notificationOrchestratorController.getHello()).toBe('Hello World!');
+      expect(notificationOrchestratorController.getHello()).toBe(
+        'Hello World!',
+      );
     });
   });
 });

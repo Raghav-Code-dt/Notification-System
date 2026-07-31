@@ -17,9 +17,9 @@ export class SchedulingPublisherService
 
   async onModuleInit() {
     this.connection = amqp.connect([RMQ_URL]);
-    
+
     this.channelWrapper = this.connection.createChannel({
-      setup: (channel: any) => {
+      setup: (channel: amqp.Channel) => {
         return channel
           .assertExchange(
             EXCHANGES.DELAYED_NOTIFICATIONS,
@@ -55,9 +55,13 @@ export class SchedulingPublisherService
   /**
    * Publishes a message to the delayed exchange with the x-delay header, and optional priority.
    */
-  async scheduleNotification(payload: any, delayMs: number, priority?: number) {
-    const headers: any = { 'x-delay': delayMs };
-    const options: any = { headers };
+  async scheduleNotification<T>(
+    payload: T,
+    delayMs: number,
+    priority?: number,
+  ) {
+    const headers: Record<string, unknown> = { 'x-delay': delayMs };
+    const options: amqp.Options.Publish = { headers };
     if (priority !== undefined) {
       options.priority = priority;
     }
@@ -66,7 +70,7 @@ export class SchedulingPublisherService
       EXCHANGES.DELAYED_NOTIFICATIONS,
       'notification.route',
       Buffer.from(JSON.stringify(payload)),
-      options
+      options,
     );
   }
 }

@@ -1,5 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { RabbitmqPublisherService } from '@app/messaging';
+import {
+  RabbitmqPublisherService,
+  NotificationJobPayload,
+} from '@app/messaging';
 import { ConfigService } from '@nestjs/config';
 import { Twilio } from 'twilio';
 
@@ -21,12 +24,15 @@ export class SmsWorkerService {
     }
   }
 
-  async sendSms(data: any) {
+  async sendSms(data: NotificationJobPayload) {
     const { notificationId, contact, body } = data;
     this.logger.log(`Sending SMS to ${contact.phoneNumber}...`);
 
     try {
       if (this.twilioClient) {
+        if (!contact.phoneNumber) {
+          throw new Error('Phone number missing');
+        }
         await this.twilioClient.messages.create({
           body: body,
           from: this.configService.get<string>('TWILIO_PHONE_NUMBER'),
@@ -35,8 +41,10 @@ export class SmsWorkerService {
       }
       this.logger.log(`SMS Sent: ${body}`);
       await this.rabbitmqPublisher.publishStatusUpdate(notificationId, 'SENT');
-    } catch (error) {
-      this.logger.error(`Failed to send SMS: ${error.message}`);
+    } catch (error: unknown) {
+      const errorMessage =
+        error instanceof Error ? error.message : String(error);
+      this.logger.error(`Failed to send SMS: ${errorMessage}`);
       throw error; // Let the RpcExceptionFilter catch and dead-letter/retry this
     }
   }
