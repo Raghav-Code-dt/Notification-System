@@ -11,7 +11,9 @@ describe('InAppWorkerController', () => {
       providers: [InAppWorkerService],
     }).compile();
 
-    inAppWorkerController = app.get<InAppWorkerController>(InAppWorkerController);
+    inAppWorkerController = app.get<InAppWorkerController>(
+      InAppWorkerController,
+    );
   });
 
   describe('root', () => {

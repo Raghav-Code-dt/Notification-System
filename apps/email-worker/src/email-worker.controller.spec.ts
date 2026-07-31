@@ -11,7 +11,9 @@ describe('EmailWorkerController', () => {
       providers: [EmailWorkerService],
     }).compile();
 
-    emailWorkerController = app.get<EmailWorkerController>(EmailWorkerController);
+    emailWorkerController = app.get<EmailWorkerController>(
+      EmailWorkerController,
+    );
   });
 
   describe('root', () => {

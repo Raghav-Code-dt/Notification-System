@@ -44,7 +44,7 @@ export class RabbitmqPublisherService implements OnModuleInit, OnModuleDestroy {
           EXCHANGES.DELAYED_NOTIFICATIONS,
           'notification.process',
         );
-        
+
         await channel.bindQueue(
           QUEUES.INCOMING_NOTIFICATIONS,
           EXCHANGES.DELAYED_NOTIFICATIONS,
@@ -59,9 +59,13 @@ export class RabbitmqPublisherService implements OnModuleInit, OnModuleDestroy {
           { name: QUEUES.PUSH, key: 'channel.push' },
           { name: QUEUES.IN_APP, key: 'channel.inapp' },
         ];
-        
+
         for (const ch of channelKeys) {
-          await channel.bindQueue(ch.name, EXCHANGES.DELAYED_NOTIFICATIONS, ch.key);
+          await channel.bindQueue(
+            ch.name,
+            EXCHANGES.DELAYED_NOTIFICATIONS,
+            ch.key,
+          );
         }
 
         // 3. Assert Channel Dispatch Topic Exchange
@@ -109,8 +113,13 @@ export class RabbitmqPublisherService implements OnModuleInit, OnModuleDestroy {
   /**
    * Publishes a message to the delayed exchange.
    */
-  async scheduleNotification(routingKey: string, payload: any, delayMs: number, priority?: number) {
-    const headers: any = { 'x-delay': delayMs };
+  async scheduleNotification<T>(
+    routingKey: string,
+    payload: T,
+    delayMs: number,
+    priority?: number,
+  ) {
+    const headers: Record<string, unknown> = { 'x-delay': delayMs };
     const options: any = { headers };
     if (priority !== undefined) options.priority = priority;
 
@@ -123,14 +132,18 @@ export class RabbitmqPublisherService implements OnModuleInit, OnModuleDestroy {
       EXCHANGES.DELAYED_NOTIFICATIONS,
       routingKey,
       Buffer.from(JSON.stringify(nestjsPayload)),
-      options
+      options,
     );
   }
 
   /**
    * Publishes a message to the channel dispatch Topic exchange.
    */
-  async dispatchToChannel(routingKey: string, payload: any, priority?: number) {
+  async dispatchToChannel<T>(
+    routingKey: string,
+    payload: T,
+    priority?: number,
+  ) {
     const options: any = {};
     if (priority !== undefined) options.priority = priority;
 
@@ -143,14 +156,18 @@ export class RabbitmqPublisherService implements OnModuleInit, OnModuleDestroy {
       EXCHANGES.CHANNEL_DISPATCH,
       routingKey,
       Buffer.from(JSON.stringify(nestjsPayload)),
-      options
+      options,
     );
   }
 
   /**
    * Publishes a status update back to the orchestrator.
    */
-  async publishStatusUpdate(notificationId: string, status: 'SENT' | 'FAILED', errorMsg?: string) {
+  async publishStatusUpdate(
+    notificationId: string,
+    status: 'SENT' | 'FAILED',
+    errorMsg?: string,
+  ) {
     const nestjsPayload = {
       pattern: 'notification.status.update',
       data: { notificationId, status, error: errorMsg },

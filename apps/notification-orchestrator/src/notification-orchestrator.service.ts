@@ -4,6 +4,8 @@ import { DatabaseService } from '@app/database';
 import {
   RabbitmqPublisherService,
   NOTIFICATION_RMQ_CLIENT,
+  ProcessNotificationPayload,
+  ProcessBroadcastPayload,
 } from '@app/messaging';
 
 @Injectable()
@@ -17,15 +19,9 @@ export class NotificationOrchestratorService {
   ) {}
 
   // Strongly-typed payload for single notification processing
-  async processNotification(data: {
-    notificationId: string;
-    userId: string;
-    templateId: string;
-    payload?: Record<string, unknown> | null;
-    priority?: number | null;
-    channels?: string[] | null;
-  }) {
-    const { notificationId, userId, templateId, payload, priority, channels } = data;
+  async processNotification(data: ProcessNotificationPayload) {
+    const { notificationId, userId, templateId, payload, priority, channels } =
+      data;
 
     const user = await this.db.user.findUnique({ where: { id: userId } });
     const template = await this.db.template.findUnique({
@@ -72,7 +68,8 @@ export class NotificationOrchestratorService {
 
     // If channels array is provided and not empty, we only send to those channels
     const targetChannels = channels && channels.length > 0 ? channels : null;
-    const shouldSend = (channelName: string) => !targetChannels || targetChannels.includes(channelName);
+    const shouldSend = (channelName: string) =>
+      !targetChannels || targetChannels.includes(channelName);
 
     if (shouldSend('email') && !preferences.email && user.email) {
       publishPromises.push(
@@ -84,10 +81,26 @@ export class NotificationOrchestratorService {
       );
     }
     if (shouldSend('sms') && !preferences.sms && user.phoneNumber) {
-      publishPromises.push(this.rabbitmqPublisher.dispatchToChannel('channel.sms', dispatchPayload, priority ?? undefined));
+      publishPromises.push(
+        this.rabbitmqPublisher.dispatchToChannel(
+          'channel.sms',
+          dispatchPayload,
+          priority ?? undefined,
+        ),
+      );
     }
-    if (shouldSend('whatsapp') && !preferences.whatsapp && user.whatsappCloudToken) {
-      publishPromises.push(this.rabbitmqPublisher.dispatchToChannel('channel.whatsapp', dispatchPayload, priority ?? undefined));
+    if (
+      shouldSend('whatsapp') &&
+      !preferences.whatsapp &&
+      user.whatsappCloudToken
+    ) {
+      publishPromises.push(
+        this.rabbitmqPublisher.dispatchToChannel(
+          'channel.whatsapp',
+          dispatchPayload,
+          priority ?? undefined,
+        ),
+      );
     }
     if (shouldSend('push') && !preferences.push && user.fcmToken) {
       publishPromises.push(
@@ -113,11 +126,7 @@ export class NotificationOrchestratorService {
   }
 
   // Strongly-typed payload for broadcast processing
-  async processBroadcast(data: {
-    templateId: string;
-    payload?: Record<string, unknown> | null;
-    priority?: number | null;
-  }) {
+  async processBroadcast(data: ProcessBroadcastPayload) {
     const { templateId, payload, priority } = data;
     this.logger.log(`Starting massive fan-out for template: ${templateId}`);
 
@@ -170,7 +179,11 @@ export class NotificationOrchestratorService {
     this.logger.log(`Finished massive broadcast fan-out.`);
   }
 
-  async updateNotificationStatus(notificationId: string, status: 'SENT' | 'FAILED' | 'READ', error?: string) {
+  async updateNotificationStatus(
+    notificationId: string,
+    status: 'PENDING' | 'SENT' | 'FAILED' | 'READ',
+    error?: string,
+  ) {
     if (error) {
       this.logger.error(`Status update FAILED for ${notificationId}: ${error}`);
     } else {
@@ -186,8 +199,11 @@ export class NotificationOrchestratorService {
           readAt: status === 'READ' ? new Date() : undefined,
         },
       });
-    } catch (err: any) {
-      this.logger.error(`Failed to update DB for notification ${notificationId}: ${err.message}`);
+    } catch (err: unknown) {
+      const errorMessage = err instanceof Error ? err.message : String(err);
+      this.logger.error(
+        `Failed to update DB for notification ${notificationId}: ${errorMessage}`,
+      );
     }
   }
 }

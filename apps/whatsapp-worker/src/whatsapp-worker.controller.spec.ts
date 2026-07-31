@@ -11,7 +11,9 @@ describe('WhatsappWorkerController', () => {
       providers: [WhatsappWorkerService],
     }).compile();
 
-    whatsappWorkerController = app.get<WhatsappWorkerController>(WhatsappWorkerController);
+    whatsappWorkerController = app.get<WhatsappWorkerController>(
+      WhatsappWorkerController,
+    );
   });
 
   describe('root', () => {

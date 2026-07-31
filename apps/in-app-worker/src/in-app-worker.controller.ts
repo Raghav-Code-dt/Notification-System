@@ -1,6 +1,7 @@
 import { Controller, Logger } from '@nestjs/common';
 import { EventPattern, Payload } from '@nestjs/microservices';
 import { InAppWorkerService } from './in-app-worker.service';
+import type { NotificationJobPayload } from '@app/messaging';
 
 @Controller()
 export class InAppWorkerController {
@@ -9,8 +10,10 @@ export class InAppWorkerController {
   constructor(private readonly inAppWorkerService: InAppWorkerService) {}
 
   @EventPattern('channel.inapp')
-  async handleInAppTask(@Payload() data: any) {
-    this.logger.log(`Received In-App task for notification: ${data.notificationId}`);
+  async handleInAppTask(@Payload() data: NotificationJobPayload) {
+    this.logger.log(
+      `Received In-App task for notification: ${data.notificationId}`,
+    );
     await this.inAppWorkerService.sendInApp(data);
   }
 }

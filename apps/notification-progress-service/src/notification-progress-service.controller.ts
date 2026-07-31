@@ -3,7 +3,9 @@ import { NotificationProgressServiceService } from './notification-progress-serv
 
 @Controller()
 export class NotificationProgressServiceController {
-  constructor(private readonly notificationProgressServiceService: NotificationProgressServiceService) {}
+  constructor(
+    private readonly notificationProgressServiceService: NotificationProgressServiceService,
+  ) {}
 
   @Get()
   getHello(): string {

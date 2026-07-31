@@ -1,6 +1,11 @@
 import { Controller, Logger } from '@nestjs/common';
 import { EventPattern, Payload, Ctx, RmqContext } from '@nestjs/microservices';
 import { NotificationOrchestratorService } from './notification-orchestrator.service';
+import type {
+  ProcessNotificationPayload,
+  StatusUpdatePayload,
+  ProcessBroadcastPayload,
+} from '@app/messaging';
 
 @Controller()
 export class NotificationOrchestratorController {
@@ -12,7 +17,7 @@ export class NotificationOrchestratorController {
 
   @EventPattern('notification.process')
   async handleProcessNotification(
-    @Payload() data: any,
+    @Payload() data: ProcessNotificationPayload,
     @Ctx() context: RmqContext,
   ) {
     this.logger.log(`Processing notification: ${data.notificationId}`);
@@ -25,13 +30,19 @@ export class NotificationOrchestratorController {
   }
 
   @EventPattern('notification.status.update')
-  async handleStatusUpdate(@Payload() data: any) {
-    this.logger.log(`Status update received for notification: ${data.notificationId} -> ${data.status}`);
-    await this.orchestratorService.updateNotificationStatus(data.notificationId, data.status, data.error);
+  async handleStatusUpdate(@Payload() data: StatusUpdatePayload) {
+    this.logger.log(
+      `Status update received for notification: ${data.notificationId} -> ${data.status}`,
+    );
+    await this.orchestratorService.updateNotificationStatus(
+      data.notificationId,
+      data.status,
+      data.error,
+    );
   }
 
   @EventPattern('notification.broadcast')
-  async handleBroadcastNotification(@Payload() data: any) {
+  async handleBroadcastNotification(@Payload() data: ProcessBroadcastPayload) {
     this.logger.log(`Processing massive broadcast...`);
     await this.orchestratorService.processBroadcast(data);
   }

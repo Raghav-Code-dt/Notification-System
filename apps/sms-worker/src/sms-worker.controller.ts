@@ -1,6 +1,7 @@
 import { Controller, Logger } from '@nestjs/common';
 import { EventPattern, Payload } from '@nestjs/microservices';
 import { SmsWorkerService } from './sms-worker.service';
+import type { NotificationJobPayload } from '@app/messaging';
 
 @Controller()
 export class SmsWorkerController {
@@ -9,8 +10,10 @@ export class SmsWorkerController {
   constructor(private readonly smsWorkerService: SmsWorkerService) {}
 
   @EventPattern('channel.sms')
-  async handleSmsTask(@Payload() data: any) {
-    this.logger.log(`Received SMS task for notification: ${data.notificationId}`);
+  async handleSmsTask(@Payload() data: NotificationJobPayload) {
+    this.logger.log(
+      `Received SMS task for notification: ${data.notificationId}`,
+    );
     await this.smsWorkerService.sendSms(data);
   }
 }
