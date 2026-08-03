@@ -9,6 +9,7 @@ export const QUEUES = {
   PUSH: 'push_queue',
   IN_APP: 'in_app_queue',
   DLQ: 'dead_letter_queue',
+  PROGRESS: 'progress_queue',
 };
 
 export const EXCHANGES = {

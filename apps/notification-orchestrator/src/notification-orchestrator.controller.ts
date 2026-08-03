@@ -3,7 +3,6 @@ import { EventPattern, Payload, Ctx, RmqContext } from '@nestjs/microservices';
 import { NotificationOrchestratorService } from './notification-orchestrator.service';
 import type {
   ProcessNotificationPayload,
-  StatusUpdatePayload,
   ProcessBroadcastPayload,
 } from '@app/messaging';
 
@@ -27,18 +26,6 @@ export class NotificationOrchestratorController {
     // const originalMsg = context.getMessage();
 
     await this.orchestratorService.processNotification(data);
-  }
-
-  @EventPattern('notification.status.update')
-  async handleStatusUpdate(@Payload() data: StatusUpdatePayload) {
-    this.logger.log(
-      `Status update received for notification: ${data.notificationId} -> ${data.status}`,
-    );
-    await this.orchestratorService.updateNotificationStatus(
-      data.notificationId,
-      data.status,
-      data.error,
-    );
   }
 
   @EventPattern('notification.broadcast')

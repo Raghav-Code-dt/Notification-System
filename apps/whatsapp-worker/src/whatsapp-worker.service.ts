@@ -8,6 +8,7 @@ import { ConfigService } from '@nestjs/config';
 @Injectable()
 export class WhatsappWorkerService {
   private readonly logger = new Logger(WhatsappWorkerService.name);
+  private readonly MAX_RETRIES = 5;
   private readonly apiUrl: string | undefined;
   private readonly token: string | undefined;
 
@@ -30,10 +31,12 @@ export class WhatsappWorkerService {
   }
 
   async sendWhatsapp(data: NotificationJobPayload) {
-    const { notificationId, contact, body } = data;
-    const to = contact.whatsappCloudToken || contact.phoneNumber;
+    const { notificationId, contact, body, priority, retryCount = 0 } = data;
+    const to = contact.phoneNumber;
 
-    this.logger.log(`Sending WhatsApp message to ${to}...`);
+    this.logger.log(
+      `[ATTEMPT ${retryCount + 1}] Sending WhatsApp message to ${to}...`,
+    );
 
     try {
       if (this.apiUrl && this.token) {
@@ -61,12 +64,39 @@ export class WhatsappWorkerService {
         }
       }
       this.logger.log(`WhatsApp Sent: ${body}`);
-      await this.rabbitmqPublisher.publishStatusUpdate(notificationId, 'SENT');
+      await this.rabbitmqPublisher.publishStatusUpdate(
+        notificationId,
+        'whatsapp',
+        'SENT',
+      );
     } catch (error: unknown) {
       const errorMessage =
         error instanceof Error ? error.message : String(error);
-      this.logger.error(`Failed to send WhatsApp: ${errorMessage}`);
-      throw error;
+      this.logger.error(
+        `Failed to send WhatsApp for ${notificationId}: ${errorMessage}`,
+      );
+
+      if (retryCount < this.MAX_RETRIES) {
+        const backoffMs = Math.pow(2, retryCount + 1) * 1000;
+        this.logger.warn(`Scheduling retry in ${backoffMs}ms...`);
+        const retryPayload = { ...data, retryCount: retryCount + 1 };
+        await this.rabbitmqPublisher.scheduleNotification(
+          'channel.whatsapp',
+          retryPayload,
+          backoffMs,
+          priority,
+        );
+      } else {
+        this.logger.error(
+          `Max retries reached for ${notificationId}. Marking as FAILED.`,
+        );
+        await this.rabbitmqPublisher.publishStatusUpdate(
+          notificationId,
+          'whatsapp',
+          'FAILED',
+          errorMessage,
+        );
+      }
     }
   }
 }

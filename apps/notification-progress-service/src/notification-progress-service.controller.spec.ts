@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotificationProgressServiceController } from './notification-progress-service.controller';
-import { NotificationProgressServiceService } from './notification-progress-service.service';
+import { NotificationProgressService } from './notification-progress-service.service';
 
 describe('NotificationProgressServiceController', () => {
   let notificationProgressServiceController: NotificationProgressServiceController;
@@ -8,7 +8,7 @@ describe('NotificationProgressServiceController', () => {
   beforeEach(async () => {
     const app: TestingModule = await Test.createTestingModule({
       controllers: [NotificationProgressServiceController],
-      providers: [NotificationProgressServiceService],
+      providers: [{ provide: NotificationProgressService, useValue: {} }],
     }).compile();
 
     notificationProgressServiceController =
@@ -18,10 +18,8 @@ describe('NotificationProgressServiceController', () => {
   });
 
   describe('root', () => {
-    it('should return "Hello World!"', () => {
-      expect(notificationProgressServiceController.getHello()).toBe(
-        'Hello World!',
-      );
+    it('should be defined', () => {
+      expect(notificationProgressServiceController).toBeDefined();
     });
   });
 });

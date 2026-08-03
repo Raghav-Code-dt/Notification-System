@@ -32,10 +32,12 @@ export class NotificationOrchestratorService {
       this.logger.error(
         `Failed to process ${notificationId}: User or Template missing.`,
       );
-      await this.db.notification.update({
-        where: { id: notificationId },
-        data: { status: 'FAILED' },
-      });
+      await this.rabbitmqPublisher.publishStatusUpdate(
+        notificationId,
+        'orchestrator' as any,
+        'FAILED' as any,
+        'User or Template missing',
+      );
       return;
     }
 
@@ -44,8 +46,17 @@ export class NotificationOrchestratorService {
     if (payload) {
       for (const [key, value] of Object.entries(payload)) {
         const regex = new RegExp(`\\{\\{${key}\\}\\}`, 'gi');
-        compiledBody = compiledBody.replace(regex, String(value));
-        compiledSubject = compiledSubject.replace(regex, String(value));
+
+        // Basic HTML escaping to prevent injection
+        const safeValue = String(value)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#039;');
+
+        compiledBody = compiledBody.replace(regex, safeValue);
+        compiledSubject = compiledSubject.replace(regex, safeValue);
       }
     }
 
@@ -127,7 +138,7 @@ export class NotificationOrchestratorService {
 
   // Strongly-typed payload for broadcast processing
   async processBroadcast(data: ProcessBroadcastPayload) {
-    const { templateId, payload, priority } = data;
+    const { templateId, payload, priority, batchId } = data;
     this.logger.log(`Starting massive fan-out for template: ${templateId}`);
 
     const batchSize = 500;
@@ -151,7 +162,7 @@ export class NotificationOrchestratorService {
       const createdNotifications = await this.db.$transaction(
         users.map((u) =>
           this.db.notification.create({
-            data: { userId: u.id, templateId, status: 'PENDING' },
+            data: { userId: u.id, templateId, batchId },
           }),
         ),
       );
@@ -177,33 +188,5 @@ export class NotificationOrchestratorService {
       );
     }
     this.logger.log(`Finished massive broadcast fan-out.`);
-  }
-
-  async updateNotificationStatus(
-    notificationId: string,
-    status: 'PENDING' | 'SENT' | 'FAILED' | 'READ',
-    error?: string,
-  ) {
-    if (error) {
-      this.logger.error(`Status update FAILED for ${notificationId}: ${error}`);
-    } else {
-      this.logger.log(`Status update ${status} for ${notificationId}`);
-    }
-
-    try {
-      await this.db.notification.update({
-        where: { id: notificationId },
-        data: {
-          status: status,
-          sentAt: status === 'SENT' ? new Date() : undefined,
-          readAt: status === 'READ' ? new Date() : undefined,
-        },
-      });
-    } catch (err: unknown) {
-      const errorMessage = err instanceof Error ? err.message : String(err);
-      this.logger.error(
-        `Failed to update DB for notification ${notificationId}: ${errorMessage}`,
-      );
-    }
   }
 }

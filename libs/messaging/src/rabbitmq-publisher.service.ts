@@ -45,8 +45,17 @@ export class RabbitmqPublisherService implements OnModuleInit, OnModuleDestroy {
           'notification.process',
         );
 
+        // Create the progress queue and bind the status update to it
+        await channel.assertQueue(QUEUES.PROGRESS, {
+          durable: true,
+          arguments: {
+            'x-dead-letter-exchange': '',
+            'x-dead-letter-routing-key': QUEUES.DLQ,
+          },
+        });
+
         await channel.bindQueue(
-          QUEUES.INCOMING_NOTIFICATIONS,
+          QUEUES.PROGRESS,
           EXCHANGES.DELAYED_NOTIFICATIONS,
           'notification.status.update',
         );
@@ -165,12 +174,13 @@ export class RabbitmqPublisherService implements OnModuleInit, OnModuleDestroy {
    */
   async publishStatusUpdate(
     notificationId: string,
+    channel: string,
     status: 'SENT' | 'FAILED',
     errorMsg?: string,
   ) {
     const nestjsPayload = {
       pattern: 'notification.status.update',
-      data: { notificationId, status, error: errorMsg },
+      data: { notificationId, channel, status, error: errorMsg },
     };
 
     return this.channelWrapper.publish(

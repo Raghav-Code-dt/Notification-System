@@ -9,6 +9,7 @@ import { Twilio } from 'twilio';
 @Injectable()
 export class SmsWorkerService {
   private readonly logger = new Logger(SmsWorkerService.name);
+  private readonly MAX_RETRIES = 5;
   private twilioClient: Twilio;
 
   constructor(
@@ -25,8 +26,10 @@ export class SmsWorkerService {
   }
 
   async sendSms(data: NotificationJobPayload) {
-    const { notificationId, contact, body } = data;
-    this.logger.log(`Sending SMS to ${contact.phoneNumber}...`);
+    const { notificationId, contact, body, priority, retryCount = 0 } = data;
+    this.logger.log(
+      `[ATTEMPT ${retryCount + 1}] Sending SMS to ${contact.phoneNumber}...`,
+    );
 
     try {
       if (this.twilioClient) {
@@ -40,12 +43,39 @@ export class SmsWorkerService {
         });
       }
       this.logger.log(`SMS Sent: ${body}`);
-      await this.rabbitmqPublisher.publishStatusUpdate(notificationId, 'SENT');
+      await this.rabbitmqPublisher.publishStatusUpdate(
+        notificationId,
+        'sms',
+        'SENT',
+      );
     } catch (error: unknown) {
       const errorMessage =
         error instanceof Error ? error.message : String(error);
-      this.logger.error(`Failed to send SMS: ${errorMessage}`);
-      throw error; // Let the RpcExceptionFilter catch and dead-letter/retry this
+      this.logger.error(
+        `Failed to send SMS for ${notificationId}: ${errorMessage}`,
+      );
+
+      if (retryCount < this.MAX_RETRIES) {
+        const backoffMs = Math.pow(2, retryCount + 1) * 1000;
+        this.logger.warn(`Scheduling retry in ${backoffMs}ms...`);
+        const retryPayload = { ...data, retryCount: retryCount + 1 };
+        await this.rabbitmqPublisher.scheduleNotification(
+          'channel.sms',
+          retryPayload,
+          backoffMs,
+          priority,
+        );
+      } else {
+        this.logger.error(
+          `Max retries reached for ${notificationId}. Marking as FAILED.`,
+        );
+        await this.rabbitmqPublisher.publishStatusUpdate(
+          notificationId,
+          'sms',
+          'FAILED',
+          errorMessage,
+        );
+      }
     }
   }
 }

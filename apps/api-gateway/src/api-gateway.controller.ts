@@ -7,6 +7,7 @@ import {
   Param,
   HttpCode,
   HttpStatus,
+  All,
 } from '@nestjs/common';
 import { ApiGatewayService } from './api-gateway.service';
 import { CreateNotificationDto } from './dto/create-notification.dto';
@@ -50,6 +51,13 @@ export class ApiGatewayController {
     return this.apiGatewayService.createBroadcast(dto);
   }
 
+  @Get('bulk/:batchId')
+  @ApiOperation({ summary: 'Get the status of a bulk notification batch' })
+  @ApiParam({ name: 'batchId', description: 'Batch ID' })
+  async getBatchStatus(@Param('batchId') batchId: string) {
+    return await this.apiGatewayService.getBatchStatus(batchId);
+  }
+
   @Get(':id')
   @ApiOperation({ summary: 'Get the status of a specific notification' })
   @ApiParam({ name: 'id', description: 'Notification ID' })
@@ -63,4 +71,9 @@ export class ApiGatewayController {
   async markAsRead(@Param('id') id: string) {
     return this.apiGatewayService.markAsRead(id);
   }
+
+  // @All('*path')
+  // catchAllRoutes() {
+  //   return 'This catches every request and method under /api';
+  // }
 }

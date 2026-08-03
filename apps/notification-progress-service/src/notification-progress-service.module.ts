@@ -1,10 +1,11 @@
 import { Module } from '@nestjs/common';
 import { NotificationProgressServiceController } from './notification-progress-service.controller';
-import { NotificationProgressServiceService } from './notification-progress-service.service';
+import { NotificationProgressService } from './notification-progress-service.service';
+import { DatabaseModule } from '@app/database';
 
 @Module({
-  imports: [],
+  imports: [DatabaseModule],
   controllers: [NotificationProgressServiceController],
-  providers: [NotificationProgressServiceService],
+  providers: [NotificationProgressService],
 })
 export class NotificationProgressServiceModule {}

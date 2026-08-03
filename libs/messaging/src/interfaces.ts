@@ -1,3 +1,5 @@
+import { Channel, Status } from './enums';
+
 export interface NotificationJobPayload {
   notificationId: string;
   contact: {
@@ -8,14 +10,15 @@ export interface NotificationJobPayload {
   };
   subject?: string;
   body: string;
-  channel: 'email' | 'sms' | 'whatsapp' | 'push' | 'inapp';
+  channel: Channel;
   priority?: number;
   retryCount?: number;
 }
 
 export interface StatusUpdatePayload {
   notificationId: string;
-  status: 'PENDING' | 'SENT' | 'FAILED' | 'READ';
+  channel: Channel;
+  status: Status;
   error?: string;
 }
 
@@ -32,4 +35,5 @@ export interface ProcessBroadcastPayload {
   templateId: string;
   payload?: Record<string, unknown> | null;
   priority?: number | null;
+  batchId: string;
 }

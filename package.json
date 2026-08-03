@@ -8,7 +8,7 @@
   "scripts": {
     "build": "nest build",
     "format": "prettier --write \"apps/**/*.ts\" \"libs/**/*.ts\"",
-    "start:all": "concurrently -c \"cyan,magenta,yellow,blue,green,red,gray\" -n \"api,orch,email,sms,push,whatsapp,inapp\" \"nest start api-gateway --watch\" \"nest start notification-orchestrator --watch\" \"nest start email-worker --watch\" \"nest start sms-worker --watch\" \"nest start push-worker --watch\" \"nest start whatsapp-worker --watch\" \"nest start in-app-worker --watch\"",
+    "start:all": "concurrently -c \"cyan,magenta,yellow,blue,green,red,gray,white\" -n \"api,orch,prog,email,sms,push,whatsapp,inapp\" \"nest start api-gateway --watch\" \"nest start notification-orchestrator --watch\" \"nest start notification-progress-service --watch\" \"nest start email-worker --watch\" \"nest start sms-worker --watch\" \"nest start push-worker --watch\" \"nest start whatsapp-worker --watch\" \"nest start in-app-worker --watch\"",
     "start:few": "concurrently -c \"cyan,magenta,yellow,blue,green\" -n \"api,orch,email,sms,push\" \"nest start api-gateway\" \"nest start notification-orchestrator\" \"nest start email-worker\"",
     "start": "nest start",
     "start:dev": "nest start --watch",

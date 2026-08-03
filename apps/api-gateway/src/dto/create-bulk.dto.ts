@@ -7,6 +7,7 @@ import {
   IsArray,
   Min,
   Max,
+  IsIn,
 } from 'class-validator';
 
 export class CreateBulkNotificationDto {
@@ -45,4 +46,16 @@ export class CreateBulkNotificationDto {
   @Max(10)
   @IsOptional()
   priority?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'Channels to deliver to. If empty, uses user preferences and defaults.',
+    type: [String],
+    example: ['email', 'sms'],
+  })
+  @IsArray()
+  @IsString({ each: true })
+  @IsIn(['email', 'sms', 'push', 'whatsapp', 'inapp'], { each: true })
+  @IsOptional()
+  channels?: string[];
 }

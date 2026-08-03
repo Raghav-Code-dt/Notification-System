@@ -7,6 +7,6 @@ export default defineConfig({
     url: env('DATABASE_URL'),
   },
   migrations: {
-    seed: 'prisma/seed.ts',
+    seed: 'pnpm exec tsx prisma/seed.ts',
   },
 });

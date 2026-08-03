@@ -55,7 +55,11 @@ export class EmailWorkerService {
       );
 
       // Update Database Status via Message
-      await this.rabbitmqPublisher.publishStatusUpdate(notificationId, 'SENT');
+      await this.rabbitmqPublisher.publishStatusUpdate(
+        notificationId,
+        'email',
+        'SENT',
+      );
     } catch (error: unknown) {
       const errorMessage =
         error instanceof Error ? error.message : String(error);
@@ -87,6 +91,7 @@ export class EmailWorkerService {
         );
         await this.rabbitmqPublisher.publishStatusUpdate(
           notificationId,
+          'email',
           'FAILED',
           errorMessage,
         );

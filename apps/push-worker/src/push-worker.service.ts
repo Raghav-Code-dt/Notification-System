@@ -10,6 +10,7 @@ import { getMessaging } from 'firebase-admin/messaging';
 @Injectable()
 export class PushWorkerService {
   private readonly logger = new Logger(PushWorkerService.name);
+  private readonly MAX_RETRIES = 5;
   private initialized = false;
 
   constructor(
@@ -39,9 +40,16 @@ export class PushWorkerService {
   }
 
   async sendPush(data: NotificationJobPayload) {
-    const { notificationId, contact, subject, body } = data;
+    const {
+      notificationId,
+      contact,
+      subject,
+      body,
+      priority,
+      retryCount = 0,
+    } = data;
     this.logger.log(
-      `Sending Push Notification to FCM token ${contact.fcmToken}...`,
+      `[ATTEMPT ${retryCount + 1}] Sending Push Notification to FCM token ${contact.fcmToken}...`,
     );
 
     try {
@@ -55,12 +63,39 @@ export class PushWorkerService {
         });
       }
       this.logger.log(`Push Sent: ${body}`);
-      await this.rabbitmqPublisher.publishStatusUpdate(notificationId, 'SENT');
+      await this.rabbitmqPublisher.publishStatusUpdate(
+        notificationId,
+        'push',
+        'SENT',
+      );
     } catch (error: unknown) {
       const errorMessage =
         error instanceof Error ? error.message : String(error);
-      this.logger.error(`Failed to send Push: ${errorMessage}`);
-      throw error;
+      this.logger.error(
+        `Failed to send Push for ${notificationId}: ${errorMessage}`,
+      );
+
+      if (retryCount < this.MAX_RETRIES) {
+        const backoffMs = Math.pow(2, retryCount + 1) * 1000;
+        this.logger.warn(`Scheduling retry in ${backoffMs}ms...`);
+        const retryPayload = { ...data, retryCount: retryCount + 1 };
+        await this.rabbitmqPublisher.scheduleNotification(
+          'channel.push',
+          retryPayload,
+          backoffMs,
+          priority,
+        );
+      } else {
+        this.logger.error(
+          `Max retries reached for ${notificationId}. Marking as FAILED.`,
+        );
+        await this.rabbitmqPublisher.publishStatusUpdate(
+          notificationId,
+          'push',
+          'FAILED',
+          errorMessage,
+        );
+      }
     }
   }
 }

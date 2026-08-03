@@ -1,5 +1,6 @@
 import { Injectable, Inject, Logger, NotFoundException } from '@nestjs/common';
 import { ClientProxy, RmqRecordBuilder } from '@nestjs/microservices';
+import { randomUUID } from 'crypto';
 import {
   NOTIFICATION_RMQ_CLIENT,
   RabbitmqPublisherService,
@@ -28,7 +29,6 @@ export class ApiGatewayService {
       data: {
         userId: dto.userId,
         templateId: dto.templateId,
-        status: 'PENDING',
       },
     });
 
@@ -62,10 +62,12 @@ export class ApiGatewayService {
   }
 
   async createBulkNotification(dto: CreateBulkNotificationDto) {
+    const batchId = randomUUID();
+
     const createdNotifications = await this.db.$transaction(
       dto.userIds.map((userId) =>
         this.db.notification.create({
-          data: { userId, templateId: dto.templateId, status: 'PENDING' },
+          data: { userId, templateId: dto.templateId, batchId },
         }),
       ),
     );
@@ -76,6 +78,7 @@ export class ApiGatewayService {
         userId: notif.userId,
         templateId: dto.templateId,
         payload: dto.payload,
+        channels: dto.channels,
       };
 
       if (dto.delayMs && dto.delayMs > 0) {
@@ -95,15 +98,17 @@ export class ApiGatewayService {
     });
 
     await Promise.all(promises);
-    return { success: true, count: createdNotifications.length };
+    return { success: true, count: createdNotifications.length, batchId };
   }
 
   createBroadcast(dto: CreateBroadcastDto) {
+    const batchId = randomUUID();
     const payload = {
       templateId: dto.templateId,
       payload: dto.payload,
       delayMs: dto.delayMs,
       priority: dto.priority,
+      batchId,
     };
 
     const record = new RmqRecordBuilder(payload)
@@ -111,7 +116,7 @@ export class ApiGatewayService {
       .build();
 
     this.rmqClient.emit('notification.broadcast', record);
-    return { success: true, message: 'Broadcast queued for processing' };
+    return { success: true, message: 'Broadcast queued for processing', batchId };
   }
 
   async getNotificationStatus(id: string) {
@@ -119,10 +124,16 @@ export class ApiGatewayService {
       where: { id },
       select: {
         id: true,
-        status: true,
         createdAt: true,
-        sentAt: true,
-        readAt: true,
+        deliveries: {
+          select: {
+            channel: true,
+            status: true,
+            sentAt: true,
+            readAt: true,
+            error: true,
+          },
+        },
       },
     });
 
@@ -132,11 +143,32 @@ export class ApiGatewayService {
   }
 
   async markAsRead(id: string) {
-    const notification = await this.db.notification.update({
-      where: { id },
-      data: { readAt: new Date() },
+    await this.db.notificationDelivery.updateMany({
+      where: { notificationId: id },
+      data: { status: 'READ', readAt: new Date() },
     });
 
-    return { success: true, id: notification.id, readAt: notification.readAt };
+    return { success: true, id };
+  }
+
+  async getBatchStatus(batchId: string) {
+    const notifications = await this.db.notification.findMany({
+      where: { batchId },
+      include: {
+        deliveries: {
+          select: {
+            channel: true,
+            status: true,
+            sentAt: true,
+            readAt: true,
+            error: true,
+          },
+        },
+      },
+    });
+
+    if (!notifications.length)
+      throw new NotFoundException(`Batch ${batchId} not found`);
+    return { batchId, total: notifications.length, notifications };
   }
 }
